@@ -11,7 +11,20 @@ class _AuthScreenState extends State<AuthScreen>{
   final form=GlobalKey<FormState>();
   final email=TextEditingController(),password=TextEditingController(),name=TextEditingController();
   bool register=false,busy=false;String? error,info;
+  bool checkingConnection=false;
+  String? connectionNotice;
   @override void dispose(){email.dispose();password.dispose();name.dispose();super.dispose();}
+  Future<void> checkConnection()async{
+    if(busy||checkingConnection){return;}
+    setState((){checkingConnection=true;connectionNotice=null;});
+    try{
+      final result=asObject(await widget.session.api.call('GET','/v1/health'));
+      if(result['status']!='ok'){throw const ApiError(503);}
+      if(mounted){setState(()=>connectionNotice='Gateway e Identity responderam. Isso não confirma autorização ou disponibilidade dos demais serviços.');}
+    }catch(_){
+      if(mounted){setState(()=>connectionNotice='Não foi possível alcançar o serviço de identidade. Confira o servidor e, no teste USB, o adb reverse.');}
+    }finally{if(mounted){setState(()=>checkingConnection=false);}}
+  }
   Future<void> submit()async{
     if(busy||!form.currentState!.validate())return;
     setState((){busy=true;error=null;info=null;});
@@ -36,6 +49,8 @@ class _AuthScreenState extends State<AuthScreen>{
       TextFormField(controller:password,enabled:!busy,obscureText:true,maxLength:128,decoration:const InputDecoration(labelText:'Senha'),validator:(v)=>(v??'').length<12?'Use pelo menos 12 caracteres.':null),
       const SizedBox(height:12),FilledButton(onPressed:busy?null:submit,child:Text(busy?'Processando…':register?'Criar conta':'Entrar')),
       TextButton(onPressed:busy?null:()=>setState((){register=!register;error=null;info=null;password.clear();}),child:Text(register?'Já tenho conta':'Criar uma conta')),
+      OutlinedButton(onPressed:busy||checkingConnection?null:checkConnection,child:Text(checkingConnection?'Verificando…':'Testar conexão')),
+      if(connectionNotice!=null)Semantics(liveRegion:true,child:Text(connectionNotice!)),
       const Text('Rede social exclusiva para maiores de 18 anos. O cadastro não comprova a maioridade.'),
     ])))))));
 }

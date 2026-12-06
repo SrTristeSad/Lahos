@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:lahos_app/core/api.dart';
@@ -42,5 +43,20 @@ void main(){
     final s=Session(Gateway(Uri.parse('https://example.invalid'),client:MockClient((_)async=>reply({},503))));
     await tester.pumpWidget(LahosApp(session:s));
     expect(find.text('Entrar'),findsWidgets);expect(find.text('Shorts'),findsNothing);
+  });
+  testWidgets('connection check does not send authentication data',(tester)async{
+    final requests=<http.Request>[];
+    final s=Session(Gateway(Uri.parse('https://example.invalid'),client:MockClient((r)async{
+      requests.add(r);return reply({'status':'ok'});
+    })));
+    await tester.pumpWidget(LahosApp(session:s));
+    await tester.ensureVisible(find.text('Testar conexão'));
+    await tester.tap(find.text('Testar conexão'));
+    await tester.pumpAndSettle();
+    expect(requests.single.url.path,'/v1/health');
+    expect(requests.single.headers.containsKey('authorization'),isFalse);
+    expect(find.textContaining('Gateway e Identity responderam'),findsOneWidget);
+    expect(find.text('Shorts'),findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

@@ -14,10 +14,14 @@ def edit(path,debug):
     app=manifest.find("application")
     if app is None:app=ET.SubElement(manifest,"application")
     app.set("{"+ns+"}usesCleartextTraffic","true" if debug else "false")
+    if not debug:
+        app.set("{"+ns+"}allowBackup","false")
+        app.set("{"+ns+"}label","Lahos")
     if debug:
         tools="http://schemas.android.com/tools"
         ET.register_namespace("tools",tools)
-        app.set("{"+tools+"}replace","android:usesCleartextTraffic")
+        app.set("{"+tools+"}replace","android:usesCleartextTraffic,android:label")
+        app.set("{"+ns+"}label","Lahos Dev")
     tree.write(path,encoding="utf-8",xml_declaration=True)
 edit(root/"android/app/src/main/AndroidManifest.xml",False)
 edit(root/"android/app/src/debug/AndroidManifest.xml",True)

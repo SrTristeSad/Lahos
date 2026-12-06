@@ -1,6 +1,6 @@
 # Lahos App — edição comum
 
-Base Flutter/Dart para Android, ligada ao Gateway real. Cadastro, login/logout, estado de maioridade, navegação, listas reais de feed, canais, supergrupos e conversas, criação de perfis alternativos e preferência de interação. Sem publicação, mensagens abertas, player, notificações ou nomes de terceiros (a API atual retorna IDs). Shorts indisponível. Sem modo restrito. Sem provedor real de maioridade: contas não verificadas não chegam à área social. Não use dados reais. Testes usam respostas sintéticas, nunca aprovam contas reais.
+Base Flutter/Dart para Android, ligada ao Gateway real. Cadastro, login/logout, estado de maioridade, navegação, Feed de texto, canais, supergrupos e conversas privadas, notificações internas, nomes de perfis autorizados, perfis alternativos e central de mídias. Sem player ou publicação de mídia. Shorts indisponível. Sem modo restrito. Sem provedor real de maioridade: contas não verificadas não chegam à área social. Não use dados reais. Testes usam respostas sintéticas, nunca aprovam contas reais.
 
 Tokens ficam apenas em memória. Login exige consulta independente da maioridade; voltar ao primeiro plano reconsulta o servidor. Falha bloqueia a área social. Sessão expirada ou 401 limpa o acesso. Sem refresh token, armazenamento seguro persistente ou bloqueio de captura de tela. As APIs continuam responsáveis por autorização.
 
@@ -23,11 +23,11 @@ adb reverse tcp:4100 tcp:4100
 flutter run --dart-define=LAHOS_API_URL=http://127.0.0.1:4100 --dart-define=LAHOS_ALLOW_LOCAL_HTTP=true
 ```
 
-HTTP somente em debug com opt-in e host local. Release exige HTTPS e não há domínio configurado. Não coloque segredos em dart-define. Não há APK publicado, assinatura, Google Play, iOS ou web. CI gera host descartável, analisa e testa Dart; ainda não compila APK nem certifica dispositivo real. Dependências não estão travadas por lockfile. Interface e tema são provisórios.
+HTTP somente em debug com opt-in e host local. Release exige HTTPS e não há domínio configurado. Não coloque segredos em dart-define. CI gera o host descartável, analisa, testa Dart e tenta compilar APK debug para main. Não há assinatura de produção, Google Play, iOS ou web. O build não certifica funcionamento em dispositivo real. Dependências não estão travadas por lockfile. Interface e tema são provisórios.
 
 ## Feed de texto
 
-Perfil público publica texto (até 5000 caracteres), consulta Todos/Seguindo e segue/deixa de seguir; perfis alternativos curtem e comentam (até 2000 caracteres). O detalhe usa contagens reais da API, pagina comentários, permite denúncias de posts/comentários, exclusão de conteúdo próprio e bloqueio de conta pelo ID de perfil; desbloqueio por ID exato. Nomes de outros usuários e avatares reais ainda não são retornados pela API; a interface mostra ID e ícone genérico. Sem upload, player, edição ou busca de usuários. Não reenvia publicações automaticamente após timeout; atualize antes de repetir (não há idempotência de publicação). Denúncias são aceitas com 202 e não implicam decisão automática. Testes MockClient verificam rotas, identidade selecionada e acesso negado; nenhum bypass de maioridade real.
+Perfil público publica texto (até 5000 caracteres), consulta Todos/Seguindo e segue/deixa de seguir; perfis alternativos curtem e comentam (até 2000 caracteres). O detalhe usa contagens reais da API, pagina comentários, permite denúncias de posts/comentários, exclusão de conteúdo próprio e bloqueio de conta pelo ID de perfil; desbloqueio por ID exato. Nomes autorizados são consultados pela API; avatares reais ainda indisponíveis. Sem upload, player, edição ou busca de usuários. Não reenvia publicações automaticamente após timeout; atualize antes de repetir (não há idempotência de publicação). Denúncias são aceitas com 202 e não implicam decisão automática. Testes MockClient verificam rotas, identidade selecionada e acesso negado; nenhum bypass de maioridade real.
 
 ## Canais
 
@@ -35,7 +35,7 @@ Criação dos três formatos, listagem paginada, detalhes, inscrições e seçõ
 
 ## Messenger
 
-Conversas privadas por ID de perfil, histórico paginado por sequência bigint, envio de texto e marcação explícita de leitura. Supergrupos: criação, entrada por ID, saída para membros, apresentação e aprovação, mensagens de texto, respostas de um nível, curtidas, denúncias, destaques do servidor, pendências pessoais, coleções com filtros e configurações. Proprietário/admin moderam apresentações e mensagens; proprietário altera cargos e banimentos por ID de perfil. O servidor decide participação e permissões. A identidade ativa é exibida e a troca de perfil remonta as telas. Coleções de mídia podem ser definidas, mas arquivos e mensagens de mídia não são exibidos. Atualização manual, sem WebSocket no app, notificações push, criptografia ponta a ponta, descoberta de grupos ou denúncia de conversa privada (rota ainda ausente). Não há reenvio automático após timeout; confira o histórico. Testes de contrato simulam respostas sem alterar a segurança do backend. APK e teste físico continuam pendentes.
+Conversas privadas por ID de perfil, histórico paginado por sequência bigint, envio de texto e marcação explícita de leitura. Supergrupos: criação, entrada por ID, saída para membros, apresentação e aprovação, mensagens de texto, respostas de um nível, curtidas, denúncias, destaques do servidor, pendências pessoais, coleções com filtros e configurações. Proprietário/admin moderam apresentações e mensagens; proprietário altera cargos e banimentos por ID de perfil. O servidor decide participação e permissões. A identidade ativa é exibida e a troca de perfil remonta as telas. Coleções de mídia podem ser definidas, mas arquivos e mensagens de mídia não são exibidos. Atualização manual ou por eventos WebSocket, sem notificações push, criptografia ponta a ponta, descoberta de grupos ou denúncia de conversa privada (rota ainda ausente). Não há reenvio automático após timeout; confira o histórico. Testes de contrato simulam respostas sem alterar a segurança do backend. Teste físico continua pendente.
 
 ## Tempo real e notificações
 
@@ -43,10 +43,45 @@ WebSocket nativo Android, rota /v1/messenger/realtime, autenticação na primeir
 
 ## Perfis e privacidade
 
-Edição de nome e biografia por identidade, com visibilidade da biografia desligada por padrão (migração 006). Consulta de perfil por ID exato e lote de até 20 IDs para nomes em feed, comentários, grupos e conversas. O Social Service exige autorização e verifica bloqueio bilateral por conta; Identity retorna apenas perfis ativos de contas verificadas não suspensas. Não retorna slot, e-mail, ID interno, vínculos ou lista de aliases. A consulta não permite busca geral. Nome é visível a contas autorizadas que conhecem o ID; a opção de privacidade afeta apenas a biografia. Denúncia de perfil inclui apenas nome e biografia visível. Exclusão alternativa mantém ID histórico e conteúdo anterior, sem reutilização; preferência volta ao público quando necessário. Avatares e capas permanecem indisponíveis, sem upload. Nomes são enriquecidos por tela sem cache persistente; dados já exibidos podem permanecer até atualização. Ainda não há diretório de usuários, histórico de bloqueios, nem garantia de anonimato contra correlações feitas pelo próprio usuário. Testes em dispositivo e APK pendentes.
+Edição de nome e biografia por identidade, com visibilidade da biografia desligada por padrão (migração 006). Consulta de perfil por ID exato e lote de até 20 IDs para nomes em feed, comentários, grupos e conversas. O Social Service exige autorização e verifica bloqueio bilateral por conta; Identity retorna apenas perfis ativos de contas verificadas não suspensas. Não retorna slot, e-mail, ID interno, vínculos ou lista de aliases. A consulta não permite busca geral. Nome é visível a contas autorizadas que conhecem o ID; a opção de privacidade afeta apenas a biografia. Denúncia de perfil inclui apenas nome e biografia visível. Exclusão alternativa mantém ID histórico e conteúdo anterior, sem reutilização; preferência volta ao público quando necessário. Avatares e capas permanecem indisponíveis, sem upload. Nomes são enriquecidos por tela sem cache persistente; dados já exibidos podem permanecer até atualização. Ainda não há diretório de usuários, histórico de bloqueios, nem garantia de anonimato contra correlações feitas pelo próprio usuário. Teste em dispositivo pendente.
 
 ## Central privada de mídias
 
 A central Minhas mídias consulta capacidades e inventário do perfil ativo, incluindo fila, processamento, classificação, tamanho/dimensões quando disponíveis e ID. Não exibe arquivo, miniatura ou texto de terceiros. Seleção Android pelo file_selector, JPEG/PNG até 8 MiB, MP4 até 32 MiB; confere assinatura preliminar e tamanho, não substitui validação do servidor. Só em debug com --dart-define=LAHOS_MEDIA_DEV=true e servidor não produtivo com ALLOW_CLASSIFICATION_DEV=true. Use exclusivamente arquivos sintéticos de teste sem dados pessoais, não contas ou conteúdo reais. Não habilite as flags em servidor público. Após retornar do seletor, a sessão deve voltar ao primeiro plano, confirmar autorização e manter a mesma identidade; se a tela for remontada, abra Minhas mídias novamente para conferir a seleção. Arquivo selecionado fica em memória até descarte/envio ou perda de autorização. O seletor do sistema/plugin pode usar cache temporário nativo, não há garantia de limpeza física. Antes de enviar, consulta novamente capacidades e exige confirmação explícita. Sem reenvio automático após timeout; consulte o inventário. Produção não aceita upload nesta fase. Nenhuma rota de classificação, publicação, reprodução, avatar ou capa foi habilitada no Flutter; dependem de mecanismos de segurança reais. Sem exclusão de asset/GC por enquanto. Atualização de estado manual, não há progresso percentual de processamento.
 
 O cliente de teste só aceita upload quando o Gateway aponta para localhost, 127.0.0.1 ou 10.0.2.2. Um ambiente remoto de teste deve ser acessado por túnel local, não diretamente pela internet.
+
+
+## APK de desenvolvimento (Windows / Android)
+
+O workflow Lahos App CI em main compila um APK debug após análise e testes, verifica a assinatura debug, integridade do ZIP, package ID e flag debuggable. Se o job concluir com sucesso, baixe o artefato **lahos-android-local-debug** na página da execução em GitHub Actions. O ZIP contém o APK universal, SHA256SUMS, metadados Android, BUILD.txt com commit exato e pubspec.lock resolvido naquele build. Retenção configurada em 14 dias; não é uma release pública. A assinatura debug é efêmera no runner: builds diferentes podem exigir desinstalar a versão anterior (apaga dados locais). Não substitua uma instalação de produção. O aplicativo aparece como Lahos Dev. Backup Android desativado no manifesto.
+
+No PC Windows, instale Android SDK Platform-Tools, habilite depuração USB no aparelho e autorize o computador. Extraia o ZIP. No PowerShell, na pasta extraída:
+
+```powershell
+Get-FileHash .\lahos-local-debug.apk -Algorithm SHA256
+adb devices
+adb reverse tcp:4100 tcp:4100
+adb install -r .\lahos-local-debug.apk
+```
+
+Compare o hash com SHA256SUMS. Se o Gateway estiver na outra máquina Linux, mantenha uma sessão SSH aberta no PC (substitua usuário/endereço pelos seus valores):
+
+```powershell
+ssh -N -L 4100:127.0.0.1:4100 usuario@IP_DO_SERVIDOR
+```
+
+Em outro terminal, teste antes de abrir o app: curl.exe http://127.0.0.1:4100/v1/health. Abra Lahos Dev, use Testar conexão e depois teste cadastro/login com dados sintéticos. Não envie documentos, dados de pessoas ou arquivos reais. O APK CI aponta apenas para 127.0.0.1:4100, com mídia desabilitada, sem senha ou chave embutida. O servidor permanece com verificação de maioridade obrigatória; sem provedor, a conta real não pode navegar nas áreas sociais. Os testes automatizados usam mocks, não liberam a conta nem alteram o backend. Não habilite bypass de produção. Não compartilhe o debug APK publicamente. Se precisar reinstalar após mudança de certificado, confirme que deseja apagar dados locais antes de desinstalar.
+
+Ao terminar, remova o redirecionamento com adb reverse --remove tcp:4100 e encerre o túnel SSH. Desative a depuração USB quando não estiver usando.
+
+### Roteiro de validação física
+
+1. Instalação e abertura sem crash.
+2. Testar conexão com Gateway ligado e desligado.
+3. Cadastro sintético, credencial inválida, login, estado de maioridade, logout.
+4. Voltar ao primeiro plano e verificar revalidação de sessão.
+5. Para ambientes de teste com fixtures autorizadas, validar navegação Feed/Canais/Chat/Perfil, atualização, paginação e troca de identidade.
+6. Confirmar ausência de distribuição de mídia, notificações sensíveis e vazamento de dados entre perfis.
+
+Nenhuma aprovação real de maioridade é feita por esse roteiro. Não existe validação de desempenho ou de hardware físico neste commit. O nome e tema são provisórios.

@@ -29,3 +29,7 @@ Lahos Admin em React/TypeScript, servido pela Admin API local. Consulte `service
 ## Aplicativo social
 
 Primeira versão Flutter/Dart em `apps/lahos_app/`. Consulte [o guia Android](apps/lahos_app/README.md). Edição comum, acesso social condicionado à maioridade confirmada pelo servidor; sem distribuição de mídia ou modo restrito.
+
+### APK Android local de desenvolvimento
+
+O workflow [Lahos App CI](https://github.com/SrTristeSad/Lahos/actions/workflows/app-ci.yml) agora inclui build debug e artefato para main, condicionado à aprovação da análise/testes e verificação do APK. Instruções de instalação por USB e túnel SSH: [guia Android](apps/lahos_app/README.md#apk-de-desenvolvimento-windows--android). Sem distribuição pública ou assinatura de produção.

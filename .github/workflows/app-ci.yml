@@ -1,5 +1,6 @@
 name: Lahos App CI
 on:
+  workflow_dispatch:
   push:
     paths:
       - 'apps/lahos_app/**'
@@ -13,11 +14,16 @@ permissions:
 jobs:
   flutter-check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: apps/lahos_app
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.35.7'
@@ -26,3 +32,35 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      - name: Build local Android debug APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          flutter build apk --debug --dart-define=LAHOS_API_URL=http://127.0.0.1:4100 --dart-define=LAHOS_ALLOW_LOCAL_HTTP=true --dart-define=LAHOS_MEDIA_DEV=false
+      - name: Verify and package APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          test -s "$apk"
+          unzip -tq "$apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          test -x "$tools/apksigner"
+          test -x "$tools/aapt"
+          "$tools/apksigner" verify --verbose "$apk"
+          mkdir -p build/local-artifact
+          "$tools/aapt" dump badging "$apk" > build/local-artifact/android-package.txt
+          grep -q "package: name='com.lahos.lahos_app'" build/local-artifact/android-package.txt
+          grep -q "application-debuggable" build/local-artifact/android-package.txt
+          cp "$apk" build/local-artifact/lahos-local-debug.apk
+          cp pubspec.lock build/local-artifact/pubspec.lock
+          printf 'Commit: %s\nGateway: http://127.0.0.1:4100\nMedia upload: disabled\nBuild: debug, local synthetic testing only\n' "$GITHUB_SHA" > build/local-artifact/BUILD.txt
+          (cd build/local-artifact && sha256sum lahos-local-debug.apk > SHA256SUMS)
+      - name: Upload local APK artifact
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lahos-android-local-debug
+          path: apps/lahos_app/build/local-artifact/
+          if-no-files-found: error
+          retention-days: 14

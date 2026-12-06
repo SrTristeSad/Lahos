@@ -22,6 +22,11 @@ const socialRoutes=[
  ['POST',/^\/v1\/social\/blocks\/(add|remove)$/]
 ];
 const messengerRoutes=[
+ ['GET',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/(settings|presentations|my-pending|collections|moderation\/(messages|presentations))$/i],
+ ['PUT',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/(settings|presentation|members\/[0-9a-f-]{36}\/role)$/i],
+ ['POST',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/(collections|moderation\/(messages|presentations)\/[0-9a-f-]{36})$/i],
+ ['GET',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/collections\/[0-9a-f-]{36}$/i],
+ ['DELETE',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/collections\/[0-9a-f-]{36}$/i],
  ['GET',/^\/v1\/messenger\/groups$/],
  ['POST',/^\/v1\/messenger\/groups$/],
  ['POST',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/(join|leave|messages|bans\/(add|remove))$/i],

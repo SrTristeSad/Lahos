@@ -8,7 +8,7 @@ function field(body,key,max){
  const value=body[key].trim();if(!value||value.length>max)throw new ApiError(400,'Invalid length');return value;
 }
 function url(v){const u=new URL(v);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid dependency URL');return u;}
-const dto=r=>({id:r.id,groupId:r.group_id,profileId:r.author_profile_id,text:r.body,parentId:r.parent_id,createdAt:r.created_at,...(r.likes!==undefined?{likes:r.likes,replies:r.replies,liked:r.liked}: {})});
+const dto=r=>({reviewState:r.review_state,id:r.id,groupId:r.group_id,profileId:r.author_profile_id,text:r.body,parentId:r.parent_id,createdAt:r.created_at,...(r.likes!==undefined?{likes:r.likes,replies:r.replies,liked:r.liked}: {})});
 export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false}){
  const identity=url(identityUrl),trust=url(trustUrl);
  if(!hex.test(identityKey??'')||!hex.test(trustKey??''))throw new Error('Missing credentials');
@@ -39,14 +39,16 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   if(typeof r?.restricted!=='boolean')throw new ApiError(503,'Invalid restriction response');
   return r.restricted;
  }
- async function member(req){
+ async function member(req,{pending=false}={}){
   const a=await actor(req),groupId=id(req.params.groupId);
-  const {rows}=await pool.query('SELECT role,profile_id FROM memberships WHERE group_id=$1 AND subject=$2',[groupId,a.subject]);
+  const {rows}=await pool.query('SELECT m.role,m.profile_id,m.presentation_state,g.presentation_required,g.moderation_mode FROM memberships m JOIN groups g ON g.id=m.group_id WHERE m.group_id=$1 AND m.subject=$2',[groupId,a.subject]);
   if(!rows[0]||rows[0].profile_id!==a.profileId)throw new ApiError(404,'Group unavailable');
-  await checkBan(a,groupId);return {...a,groupId,role:rows[0].role};
+  await checkBan(a,groupId);
+  if(!pending&&!['not_required','approved'].includes(rows[0].presentation_state))throw new ApiError(403,'Presentation approval required');
+  return {...a,groupId,role:rows[0].role,presentationState:rows[0].presentation_state,presentationRequired:rows[0].presentation_required,moderationMode:rows[0].moderation_mode};
  }
  async function message(a,messageId){
-  const {rows}=await pool.query('SELECT * FROM messages WHERE id=$1 AND group_id=$2',[id(messageId),a.groupId]);
+  const {rows}=await pool.query("SELECT * FROM messages WHERE id=$1 AND group_id=$2 AND review_state='approved'",[id(messageId),a.groupId]);
   if(!rows[0]||await blocked(a,rows[0].author_profile_id))throw new ApiError(404,'Message unavailable');return rows[0];
  }
  app.post('/v1/messenger/groups',async(req,res)=>{
@@ -59,7 +61,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   const a=await actor(req),groupId=id(req.params.groupId);
   if(!(await pool.query('SELECT 1 FROM groups WHERE id=$1',[groupId])).rowCount)throw new ApiError(404,'Group unavailable');
   await checkBan(a,groupId);
-  const {rowCount}=await pool.query("INSERT INTO memberships(group_id,subject,profile_id,role) VALUES($1,$2,$3,'member') ON CONFLICT(group_id,subject) DO UPDATE SET profile_id=memberships.profile_id WHERE memberships.profile_id=excluded.profile_id",[groupId,a.subject,a.profileId]);
+  const {rowCount}=await pool.query("INSERT INTO memberships(group_id,subject,profile_id,role,presentation_state) SELECT id,$2,$3,'member',CASE WHEN presentation_required THEN 'pending' ELSE 'not_required' END FROM groups WHERE id=$1 ON CONFLICT(group_id,subject) DO UPDATE SET profile_id=memberships.profile_id WHERE memberships.profile_id=excluded.profile_id",[groupId,a.subject,a.profileId]);
   if(!rowCount)throw new ApiError(409,'Account already joined');res.sendStatus(204);
  });
  app.post('/v1/messenger/groups/:groupId/leave',async(req,res)=>{
@@ -69,7 +71,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
  });
  app.get('/v1/messenger/groups',async(req,res)=>{
   const a=await actor(req);
-  const {rows}=await pool.query('SELECT g.id,g.name,m.role FROM groups g JOIN memberships m ON m.group_id=g.id WHERE m.subject=$1 AND m.profile_id=$2 ORDER BY m.created_at DESC LIMIT 100',[a.subject,a.profileId]);
+  const {rows}=await pool.query('SELECT g.id,g.name,m.role,m.presentation_state AS \"presentationState\" FROM groups g JOIN memberships m ON m.group_id=g.id WHERE m.subject=$1 AND m.profile_id=$2 ORDER BY m.created_at DESC LIMIT 100',[a.subject,a.profileId]);
   const allowed=[];
   for(const g of rows){try{await checkBan(a,g.id);allowed.push(g);}catch(e){if(!(e instanceof ApiError)||e.status!==403)throw e;}}
   res.json({items:allowed});
@@ -77,21 +79,24 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
  async function write(req,res,parentId=null){
   const a=await member(req);if(parentId){const p=await message(a,parentId);if(p.parent_id)throw new ApiError(400,'Reply to the original message');}
   const body=field(req.body,'text',4000);
-  const {rows}=await pool.query('INSERT INTO messages(id,group_id,author_profile_id,author_subject,body,parent_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING *',[randomUUID(),a.groupId,a.profileId,a.subject,body,parentId]);
+  // Derive moderation state from the current configuration in the insert.
+  const {rows}=await pool.query("INSERT INTO messages(id,group_id,author_profile_id,author_subject,body,parent_id,review_state) SELECT $1,g.id,$3,$4,$5,$6,CASE WHEN g.moderation_mode='review' AND m.role='member' THEN 'pending' ELSE 'approved' END FROM groups g JOIN memberships m ON m.group_id=g.id AND m.subject=$4 AND m.profile_id=$3 WHERE g.id=$2 AND m.presentation_state IN ('not_required','approved') RETURNING messages.*",[randomUUID(),a.groupId,a.profileId,a.subject,body,parentId]);
+  if(!rows[0])throw new ApiError(403,'Membership unavailable');
   res.status(201).json(dto(rows[0]));
  }
  app.post('/v1/messenger/groups/:groupId/messages',(req,res)=>write(req,res));
  app.post('/v1/messenger/groups/:groupId/messages/:messageId/replies',(req,res)=>write(req,res,id(req.params.messageId)));
- async function list(req,res,parentId=null,highlight=false){
+ async function list(req,res,parentId=null,highlight=false,collection=null){
   const a=await member(req);if(parentId)await message(a,parentId);
   const cursor=req.query.cursor===undefined?null:id(req.query.cursor);
-  const stats="SELECT m.*, (SELECT count(*)::int FROM message_likes l WHERE l.message_id=m.id) AS likes, (SELECT count(*)::int FROM messages r WHERE r.parent_id=m.id) AS replies, EXISTS(SELECT 1 FROM message_likes l WHERE l.message_id=m.id AND l.subject=$4) AS liked";
-  const filter=" FROM messages m WHERE m.group_id=$1 AND m.parent_id IS NOT DISTINCT FROM $2::uuid AND ($3::uuid IS NULL OR (m.created_at,m.id)<(SELECT created_at,id FROM messages WHERE id=$3 AND group_id=$1))";
+  const stats="SELECT m.*, (SELECT count(*)::int FROM message_likes l WHERE l.message_id=m.id) AS likes, (SELECT count(*)::int FROM messages r WHERE r.parent_id=m.id AND r.review_state='approved') AS replies, (SELECT count(DISTINCT r.author_subject)::int FROM messages r WHERE r.parent_id=m.id AND r.review_state='approved' AND r.author_subject<>m.author_subject) AS participants, EXISTS(SELECT 1 FROM message_likes l WHERE l.message_id=m.id AND l.subject=$4) AS liked";
+  const filter=" FROM messages m WHERE m.group_id=$1 AND m.review_state='approved' AND m.parent_id IS NOT DISTINCT FROM $2::uuid AND ($3::uuid IS NULL OR (m.created_at,m.id)<(SELECT created_at,id FROM messages WHERE id=$3 AND group_id=$1))";
   // Highlight ordering uses a bounded recent candidate set and ranks in JS.
-  const {rows}=await pool.query(stats+filter+" ORDER BY m.created_at DESC,m.id DESC LIMIT "+(highlight?100:20),[a.groupId,parentId,highlight?null:cursor,a.subject]);
+  const keyword=collection?.kind==='keyword'?collection.keyword:null;
+  const {rows}=await pool.query(stats+filter+" AND ($5::text IS NULL OR strpos(lower(m.body),lower($5))>0) ORDER BY m.created_at DESC,m.id DESC LIMIT "+(highlight?100:20),[a.groupId,parentId,highlight?null:cursor,a.subject,keyword]);
   const visible=await Promise.all(rows.map(async r=>!(await blocked(a,r.author_profile_id))));
   let items=rows.filter((_,i)=>visible[i]);
-  if(highlight)items=items.filter(r=>Date.now()-new Date(r.created_at).getTime()<7*86400000&&r.likes+r.replies>0).sort((a,b)=>(b.likes+3*b.replies)-(a.likes+3*a.replies)).slice(0,20);
+  if(highlight)items=items.filter(r=>Date.now()-new Date(r.created_at).getTime()<7*86400000&&r.likes+r.replies>0).sort((a,b)=>(b.likes+3*b.participants+Math.min(b.replies,5))-(a.likes+3*a.participants+Math.min(a.replies,5))).slice(0,20);
   res.json({items:items.map(dto),nextCursor:!highlight&&rows.length===20?rows.at(-1).id:null});
  }
  app.get('/v1/messenger/groups/:groupId/messages',(req,res)=>list(req,res));
@@ -109,6 +114,107 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   const {rows}=await pool.query("SELECT role FROM memberships WHERE group_id=$1 AND profile_id=$2",[a.groupId,targetProfileId]);
   if(!rows[0]||rows[0].role==='owner')throw new ApiError(404,'Member unavailable');
   await call(trust,'bans/'+action,trustKey,a.auth,{actorProfileId:a.profileId,targetProfileId,resourceId:a.groupId});res.sendStatus(204);
+ });
+
+ function moderator(a){if(!['owner','admin'].includes(a.role))throw new ApiError(403,'Forbidden');}
+ function exact(body,keys){if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==keys.length||keys.some(k=>!Object.hasOwn(body,k)))throw new ApiError(400,'Invalid body');}
+ const collectionDto=r=>({id:r.id,name:r.name,kind:r.kind,keyword:r.keyword});
+ app.get('/v1/messenger/groups/:groupId/settings',async(req,res)=>{
+  const a=await member(req,{pending:true});
+  res.json({presentationRequired:a.presentationRequired,moderationMode:a.moderationMode,presentationState:a.presentationState,role:a.role});
+ });
+ app.put('/v1/messenger/groups/:groupId/settings',async(req,res)=>{
+  const a=await member(req);moderator(a);
+  exact(req.body,['presentationRequired','moderationMode']);
+  const {presentationRequired,moderationMode}=req.body;
+  if(typeof presentationRequired!=='boolean'||!['free','review'].includes(moderationMode))throw new ApiError(400,'Invalid settings');
+  await pool.query('UPDATE groups SET presentation_required=$1,moderation_mode=$2 WHERE id=$3',[presentationRequired,moderationMode,a.groupId]);
+  // Do not retroactively gate existing members. When disabled, release only
+  // members awaiting an introduction, not any ban maintained by Trust.
+  if(!presentationRequired)await pool.query("UPDATE memberships SET presentation_state='not_required' WHERE group_id=$1 AND presentation_state IN ('pending','rejected')",[a.groupId]);
+  res.sendStatus(204);
+ });
+ app.put('/v1/messenger/groups/:groupId/members/:profileId/role',async(req,res)=>{
+  const a=await member(req);if(a.role!=='owner')throw new ApiError(403,'Forbidden');
+  const role=field(req.body,'role',10);
+  if(!['member','admin'].includes(role))throw new ApiError(400,'Invalid role');
+  const target=id(req.params.profileId);
+  const {rowCount}=await pool.query("UPDATE memberships SET role=$1 WHERE group_id=$2 AND profile_id=$3 AND role<>'owner' AND presentation_state IN ('approved','not_required')",[role,a.groupId,target]);
+  if(!rowCount)throw new ApiError(404,'Member unavailable');res.sendStatus(204);
+ });
+ app.put('/v1/messenger/groups/:groupId/presentation',async(req,res)=>{
+  const a=await member(req,{pending:true}),text=field(req.body,'text',2000);
+  // A reviewed introduction is not silently replaced; a new version needs review.
+  const {rowCount}=await pool.query("UPDATE memberships SET presentation=$1,presentation_state='pending',presentation_reviewed_at=NULL WHERE group_id=$2 AND subject=$3 AND profile_id=$4 AND role='member' AND presentation_state IN ('pending','rejected')",[text,a.groupId,a.subject,a.profileId]);
+  if(!rowCount)throw new ApiError(409,'Presentation is not awaiting submission');res.sendStatus(204);
+ });
+ app.get('/v1/messenger/groups/:groupId/presentations',async(req,res)=>{
+  const a=await member(req);
+  const {rows}=await pool.query("SELECT profile_id,presentation FROM memberships WHERE group_id=$1 AND presentation_state='approved' ORDER BY presentation_reviewed_at DESC,profile_id LIMIT 50",[a.groupId]);
+  const visible=await Promise.all(rows.map(async r=>!(await blocked(a,r.profile_id))));
+  res.json({items:rows.filter((_,i)=>visible[i]).map(r=>({profileId:r.profile_id,text:r.presentation}))});
+ });
+ app.get('/v1/messenger/groups/:groupId/moderation/presentations',async(req,res)=>{
+  const a=await member(req);moderator(a);
+  const {rows}=await pool.query("SELECT profile_id,presentation FROM memberships WHERE group_id=$1 AND presentation_state='pending' AND presentation IS NOT NULL ORDER BY created_at,profile_id LIMIT 50",[a.groupId]);
+  res.json({items:rows.map(r=>({profileId:r.profile_id,text:r.presentation}))});
+ });
+ app.post('/v1/messenger/groups/:groupId/moderation/presentations/:profileId',async(req,res)=>{
+  const a=await member(req);moderator(a);
+  exact(req.body,['decision','text']);
+  const {decision,text}=req.body;
+  if(!['approved','rejected'].includes(decision)||typeof text!=='string'||text.length>2000)throw new ApiError(400,'Invalid decision');
+  // Compare the reviewed content to avoid approving an edited submission.
+  const {rowCount}=await pool.query("UPDATE memberships SET presentation_state=$1,presentation_reviewed_at=now() WHERE group_id=$2 AND profile_id=$3 AND presentation_state='pending' AND presentation=$4",[decision,a.groupId,id(req.params.profileId),text]);
+  if(!rowCount)throw new ApiError(409,'Presentation unavailable or changed');res.sendStatus(204);
+ });
+ app.get('/v1/messenger/groups/:groupId/moderation/messages',async(req,res)=>{
+  const a=await member(req);moderator(a);
+  const {rows}=await pool.query("SELECT * FROM messages WHERE group_id=$1 AND review_state='pending' ORDER BY created_at,id LIMIT 50",[a.groupId]);
+  res.json({items:rows.map(dto)});
+ });
+ app.get('/v1/messenger/groups/:groupId/my-pending',async(req,res)=>{
+  const a=await member(req);
+  const {rows}=await pool.query("SELECT * FROM messages WHERE group_id=$1 AND author_subject=$2 AND review_state IN ('pending','rejected') ORDER BY created_at DESC,id DESC LIMIT 50",[a.groupId,a.subject]);
+  res.json({items:rows.map(dto)});
+ });
+ app.post('/v1/messenger/groups/:groupId/moderation/messages/:messageId',async(req,res)=>{
+  const a=await member(req);moderator(a);
+  const decision=field(req.body,'decision',10);
+  if(!['approved','rejected'].includes(decision))throw new ApiError(400,'Invalid decision');
+  const {rowCount}=await pool.query("UPDATE messages SET review_state=$1,reviewed_at=now(),reviewed_by=$2 WHERE group_id=$3 AND id=$4 AND review_state='pending'",[decision,a.profileId,a.groupId,id(req.params.messageId)]);
+  if(!rowCount)throw new ApiError(409,'Message unavailable or already reviewed');res.sendStatus(204);
+ });
+ app.get('/v1/messenger/groups/:groupId/collections',async(req,res)=>{
+  const a=await member(req);
+  const {rows}=await pool.query('SELECT * FROM group_collections WHERE group_id=$1 ORDER BY created_at,id LIMIT 50',[a.groupId]);
+  res.json({items:rows.map(collectionDto)});
+ });
+ app.post('/v1/messenger/groups/:groupId/collections',async(req,res)=>{
+  const a=await member(req);moderator(a);
+  exact(req.body,['name','kind','keyword']);
+  const {kind,keyword}=req.body;
+  const name=typeof req.body.name==='string'?req.body.name.trim():'';
+  if(!name||name.length>80||!['text','keyword','highlights'].includes(kind)||(kind==='keyword'?(typeof keyword!=='string'||!keyword.trim()||keyword.trim().length>80):keyword!==null))throw new ApiError(400,'Invalid collection');
+  const c=await pool.connect();
+  try{
+   await c.query('BEGIN');await c.query('SELECT id FROM groups WHERE id=$1 FOR UPDATE',[a.groupId]);
+   const {rows:[count]}=await c.query('SELECT count(*)::int AS total FROM group_collections WHERE group_id=$1',[a.groupId]);
+   if(count.total>=30)throw new ApiError(409,'Collection limit reached');
+   const {rows}=await c.query('INSERT INTO group_collections(id,group_id,name,kind,keyword) VALUES($1,$2,$3,$4,$5) RETURNING *',[randomUUID(),a.groupId,name,kind,kind==='keyword'?keyword.trim():null]);
+   await c.query('COMMIT');res.status(201).json(collectionDto(rows[0]));
+  }catch(e){await c.query('ROLLBACK');if(e.code==='23505')throw new ApiError(409,'Collection name already exists');throw e;}finally{c.release();}
+ });
+ app.get('/v1/messenger/groups/:groupId/collections/:collectionId',async(req,res)=>{
+  const a=await member(req);
+  const {rows}=await pool.query('SELECT * FROM group_collections WHERE group_id=$1 AND id=$2',[a.groupId,id(req.params.collectionId)]);
+  if(!rows[0])throw new ApiError(404,'Collection unavailable');
+  return list(req,res,null,rows[0].kind==='highlights',rows[0]);
+ });
+ app.delete('/v1/messenger/groups/:groupId/collections/:collectionId',async(req,res)=>{
+  const a=await member(req);moderator(a);
+  if(!(await pool.query('DELETE FROM group_collections WHERE group_id=$1 AND id=$2',[a.groupId,id(req.params.collectionId)])).rowCount)throw new ApiError(404,'Collection unavailable');
+  res.sendStatus(204);
  });
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{if(res.headersSent)return next(err);if(err instanceof ApiError)return res.status(err.status).json({message:err.message});if(err.type==='entity.too.large')return res.status(413).json({message:'Request too large'});if(err.type==='entity.parse.failed')return res.status(400).json({message:'Invalid JSON'});res.status(503).json({message:'Messenger unavailable'});});

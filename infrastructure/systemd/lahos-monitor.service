@@ -7,8 +7,12 @@ ConditionPathExists=!/etc/lahos/.update-in-progress
 [Service]
 Type=oneshot
 User=root
+Group=lahos_admin
+RuntimeDirectory=lahos-monitor
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 WorkingDirectory=/opt/lahos
-ExecStart=/usr/bin/python3 /opt/lahos/scripts/lahosctl.py diagnose --json
+ExecStart=/usr/bin/python3 /opt/lahos/scripts/lahosctl.py diagnose --json --publish
 SuccessExitStatus=1
 TimeoutStartSec=120
 NoNewPrivileges=true

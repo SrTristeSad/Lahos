@@ -8,6 +8,7 @@ import io
 import os
 from pathlib import Path
 import pwd
+import grp
 import re
 import secrets
 import shutil
@@ -604,7 +605,7 @@ def version():
         print("ATENCAO: manutencao interrompida.")
 
 
-def diagnose(as_json=False):
+def diagnose(as_json=False,publish=False):
     try:
         envs=load_config()
         passwords={s:db_password(s,envs[s]) for s in monitor_tools.QUERIES}
@@ -613,6 +614,11 @@ def diagnose(as_json=False):
     snap=monitor_tools.collect(PORTS,HEALTH,START_ORDER,DATABASES,
         {"system":Path("/"),"code":ROOT,"media":MEDIA,"backup":BACKUPS if BACKUPS.exists() else BACKUPS.parent},
         passwords,RESTORE_MARKER.exists() or UPDATE_MARKER.exists())
+    if publish:
+        try:snap["release"]=release_commit()
+        except (Failure,OSError):snap["release"]=None
+        snap["backups"]=monitor_tools.backup_inventory(BACKUPS)
+        monitor_tools.publish_snapshot(snap,Path("/run/lahos-monitor"),grp.getgrnam("lahos_admin").gr_gid)
     if as_json:print(json.dumps(snap,sort_keys=True,ensure_ascii=False))
     else:monitor_tools.print_summary(snap)
     return 1 if snap["alerts"] else 0
@@ -655,7 +661,7 @@ def main():
     logs=sub.add_parser("logs");logs.add_argument("service",choices=START_ORDER)
     sub.add_parser("backup")
     sub.add_parser("version")
-    diag=sub.add_parser("diagnose");diag.add_argument("--json",action="store_true")
+    diag=sub.add_parser("diagnose");diag.add_argument("--json",action="store_true");diag.add_argument("--publish",action="store_true")
     monitor=sub.add_parser("monitor");monitor.add_argument("action",choices=("enable","disable","status","logs"))
     update=sub.add_parser("update");update.add_argument("--source",type=Path,required=True)
     rollback=sub.add_parser("rollback");rollback.add_argument("commit");rollback.add_argument("--confirm",required=True)
@@ -673,7 +679,7 @@ def main():
         elif args.command in ("start","stop","enable","disable"):lifecycle(args.command)
         elif args.command=="backup":backup_all()
         elif args.command=="version":version()
-        elif args.command=="diagnose":return diagnose(args.json)
+        elif args.command=="diagnose":return diagnose(args.json,args.publish)
         elif args.command=="monitor":monitor_enable()
         elif args.command=="update":update_release(args.source.resolve())
         elif args.command=="rollback":rollback_release(args.commit,args.confirm)

@@ -194,3 +194,45 @@ def print_summary(snap):
     for alert in snap["alerts"]:
         print(alert["level"].upper()+": "+alert["resource"]+" / "+alert["code"])
     if not snap["alerts"]:print("Nenhum alerta nesta coleta.")
+
+def backup_inventory(root,limit=20):
+    # Metadata only: neither read dumps nor assert integrity from existence.
+    import re
+    pattern=re.compile(r"lahos-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}")
+    if not root.exists():return {"items":[],"truncated":False}
+    if root.is_symlink() or not root.is_dir():return None
+    found=[]
+    try:
+        with os.scandir(root) as entries:
+            for index,entry in enumerate(entries):
+                if index>=2000:return None
+                if not pattern.fullmatch(entry.name) or not entry.is_dir(follow_symlinks=False):continue
+                manifest=Path(entry.path)/"manifest.json"
+                if manifest.is_symlink() or not manifest.is_file():continue
+                try:
+                    created=datetime.datetime.strptime(entry.name[6:22],"%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc).isoformat()
+                except ValueError:continue
+                found.append({"name":entry.name,"createdAt":created})
+    except OSError:return None
+    found.sort(key=lambda x:x["name"],reverse=True)
+    return {"items":found[:limit],"truncated":len(found)>limit}
+
+def publish_snapshot(snapshot,directory,group_id):
+    import stat
+    import tempfile
+    info=directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=0 or info.st_gid!=group_id or info.st_mode & 0o027:
+        raise PermissionError("Unsafe monitoring directory")
+    # Serialize before publishing; a reader sees either complete version.
+    data=json.dumps(snapshot,sort_keys=True,ensure_ascii=False,allow_nan=False)
+    if len(data.encode("utf-8"))>65536:raise ValueError("Snapshot too large")
+    fd,temp=tempfile.mkstemp(prefix=".snapshot-",dir=directory)
+    try:
+        with os.fdopen(fd,"w") as file:
+            file.write(data+"\n")
+            file.flush()
+            os.fchown(file.fileno(),0,group_id)
+            os.fchmod(file.fileno(),0o640)
+        os.replace(temp,directory/"snapshot.json")
+    finally:
+        if os.path.exists(temp):os.unlink(temp)

@@ -7,6 +7,7 @@ import {Pool} from 'pg';
 import {fileURLToPath} from 'node:url';
 import {bootstrapOwner} from '../src/security.mjs';
 import {createAdmin} from '../src/app.mjs';
+import {sanitizeSnapshot} from '../src/infrastructure.mjs';
 import {createGateway} from '../../gateway/src/gateway.mjs';
 test('separate admin auth, roles, audit and revocation',async()=>{
  const pool=new Pool({connectionString:process.env.ADMIN_DATABASE_URL});
@@ -15,7 +16,7 @@ test('separate admin auth, roles, audit and revocation',async()=>{
  const identity='http://127.0.0.1:4201',trust='http://127.0.0.1:4202',socialUrl='http://127.0.0.1:4203',key='d'.repeat(64);
  const child=spawn(process.execPath,['../identity/dist/main.js'],{env:{...process.env,HOST:'127.0.0.1',PORT:'4201',SERVICE_KEY_ADMIN:key,SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MESSENGER:'c'.repeat(64),SERVICE_KEY_TRUST:'a'.repeat(64),SERVICE_KEY_SOCIAL:'f'.repeat(64)},stdio:'inherit'});
  const children=[child];
- const app=await createAdmin({pool,webRoot:fileURLToPath(new URL('../web/dist/',import.meta.url)),identityUrl:identity,identityKey:key,trustUrl:trust,reportKey:'9'.repeat(64),moderation:{social:{url:socialUrl,key:'6'.repeat(64)}}}),server=app.listen(0,'127.0.0.1');await once(server,'listening');
+ const app=await createAdmin({pool,infrastructureReader:async()=>sanitizeSnapshot({format:1,collectedAt:new Date().toISOString(),host:{cpuPercent:12},services:{},queues:{},password:'synthetic private field'}),webRoot:fileURLToPath(new URL('../web/dist/',import.meta.url)),identityUrl:identity,identityKey:key,trustUrl:trust,reportKey:'9'.repeat(64),moderation:{social:{url:socialUrl,key:'6'.repeat(64)}}}),server=app.listen(0,'127.0.0.1');await once(server,'listening');
  const base='http://127.0.0.1:'+server.address().port;
  const gateway=createGateway({identityUrl:identity,socialUrl});gateway.listen(0,'127.0.0.1');await once(gateway,'listening');
  async function call(method,path,body,token){
@@ -52,6 +53,12 @@ test('separate admin auth, roles, audit and revocation',async()=>{
   assert.equal(mod.status,201);assert.equal(aud.status,201);assert.ok(!('password_hash' in mod.data));
   const mt=(await call('POST','/auth/login',{username:'mod',password:'test-admin-password-123'})).data.accessToken;
   const at=(await call('POST','/auth/login',{username:'audit',password:'test-admin-password-123'})).data.accessToken;
+  assert.equal((await call('GET','/infrastructure',null,null)).status,401);
+  assert.equal((await call('GET','/infrastructure',null,mt)).status,403);
+  const infra=await call('GET','/infrastructure',null,token);assert.equal(infra.status,200);assert.equal(infra.data.host.cpuPercent,12);assert.ok(!('password' in infra.data));
+  assert.equal((await call('GET','/infrastructure',null,at)).status,200);
+  assert.equal((await call('POST','/infrastructure',{},token)).status,404);
+  assert.equal((await fetch('http://127.0.0.1:'+gateway.address().port+'/admin/v1/infrastructure')).status,404);
   assert.equal((await call('GET','/administrators',null,mt)).status,403);
   assert.equal((await call('GET','/audit',null,mt)).status,403);
   assert.equal((await call('GET','/audit',null,at)).status,200);

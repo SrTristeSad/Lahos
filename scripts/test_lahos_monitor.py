@@ -38,4 +38,16 @@ class MonitorTests(unittest.TestCase):
           "expectedDatabases":["lahos_identity"],"queues":{},"maintenance":False}
         self.assertEqual(m.evaluate(snapshot),[])
 
+    def test_backup_inventory(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for name in ("lahos-20261206T010000Z-abcdef12","lahos-20261206T020000Z-abcdef13"):
+                p=root/name;p.mkdir();(p/"manifest.json").write_text("not inspected")
+            (root/"lahos-20261206T030000Z-abcdef14").symlink_to(root/"lahos-20261206T020000Z-abcdef13")
+            result=m.backup_inventory(root,1)
+            self.assertTrue(result["truncated"])
+            self.assertEqual(result["items"][0]["name"],"lahos-20261206T020000Z-abcdef13")
+            self.assertEqual(result["items"][0]["createdAt"],"2026-12-06T02:00:00+00:00")
+
 if __name__=="__main__":unittest.main()

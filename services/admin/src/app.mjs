@@ -1,4 +1,5 @@
 import express from 'express';
+import {readInfrastructure} from './infrastructure.mjs';
 import {installWeb} from './web.mjs';
 import {installRemovals} from './removals.mjs';
 import {installReports} from './reports.mjs';
@@ -10,7 +11,7 @@ function exact(body,keys){
  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==keys.length||keys.some(k=>!Object.hasOwn(body,k)))throw new ApiError(400,'Invalid body');
 }
 const id=v=>{if(typeof v!=='string'||!UUID.test(v))throw new ApiError(400,'Invalid identifier');return v.toLowerCase();};
-export async function createAdmin({pool,identityUrl,identityKey,trustUrl,reportKey,moderation,webRoot}){
+export async function createAdmin({pool,identityUrl,identityKey,trustUrl,reportKey,moderation,webRoot,infrastructureReader=readInfrastructure}){
  const dummy=await hashPassword(randomBytes(32).toString('hex'));
  const app=express();app.disable('x-powered-by');
  app.use((req,res,next)=>{res.set('Cache-Control','no-store');res.set('X-Content-Type-Options','nosniff');next();});
@@ -109,6 +110,10 @@ export async function createAdmin({pool,identityUrl,identityKey,trustUrl,reportK
   const p=await response.json();
   if(p.profileId!==profileId||typeof p.deleted!=='boolean'||typeof p.suspended!=='boolean'||typeof p.ageVerified!=='boolean'||(p.displayName!==null&&typeof p.displayName!=='string'))throw new ApiError(503,'Invalid Identity response');
   res.json({profileId:p.profileId,displayName:p.displayName,deleted:p.deleted,ageVerified:p.ageVerified,suspended:p.suspended});
+ });
+ app.get('/admin/v1/infrastructure',async(req,res)=>{
+  const current=await actor(req);requireRole(current,['owner','auditor']);
+  try{res.json(await infrastructureReader());}catch{throw new ApiError(503,'Infrastructure snapshot unavailable');}
  });
  installPenalties(app,{pool,actor,requireRole,identityUrl,identityKey});
  installReports(app,{pool,actor,requireRole,trustUrl,reportKey});

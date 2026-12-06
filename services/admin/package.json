@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/main.mjs",
     "bootstrap": "node --env-file-if-exists=.env src/bootstrap.mjs",
-    "test": "node --test test/integration.mjs",
+    "test": "node --test test/integration.mjs test/infrastructure.mjs",
     "build:web": "tsc --noEmit -p web/tsconfig.json && vite build web",
     "dev:web": "vite --config web/vite.config.ts web"
   },

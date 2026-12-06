@@ -89,3 +89,7 @@ Nenhuma aprovação real de maioridade é feita por esse roteiro. Não existe va
 ### Testes de navegação automatizados
 
 Os testes de widgets exercitam a interface em viewport de 390 × 844, com respostas sintéticas locais sem rede: Feed, Canais, Shorts indisponível, Chat, Perfil, troca de identidade, notificações e mídia desabilitada, além da retirada da área social após perda de autorização de maioridade. O diagnóstico de conexão tem testes separados de transporte HTTP (sem credenciais) e feedback visual (sucesso e indisponibilidade), para evitar depender do agendamento de streams na simulação de frames. São testes de interface, não execução em Android nem integração ponta a ponta com um servidor real. A compilação continua condicionada à aprovação de todos os testes.
+
+## Segurança da conta
+
+Sessões ativas e troca de senha acessíveis a contas autenticadas, inclusive aguardando verificação. A tela mostra sessão atual, datas de criação/expiração e permite encerrar outras sessões. Não identifica hardware, localização ou IP. Alteração exige senha atual, confirmação da nova senha e aviso de encerramento de todas as sessões. Após resposta confirmada ou falha ambígua, o cliente limpa a sessão local e pede login novamente; não reenvia automaticamente. Senhas não são armazenadas persistentemente pelo aplicativo. Sem recuperação por e-mail, MFA, refresh token ou armazenamento persistente. Backend requer migração 007. As sessões existentes podem não ter data de criação. Validação física e novo APK pendentes.

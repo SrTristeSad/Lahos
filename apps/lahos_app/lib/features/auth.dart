@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/session.dart';
+import 'account_security.dart';
 
 class AuthScreen extends StatefulWidget{
   final Session session;
@@ -60,7 +61,7 @@ class AgeScreen extends StatefulWidget{
   @override State<AgeScreen> createState()=>_AgeScreenState();
 }
 class _AgeScreenState extends State<AgeScreen>{
-  bool busy=false;String? error;
+  bool busy=false,showSecurity=false;String? error;
   Future<void> start()async{
     if(busy)return;setState((){busy=true;error=null;});
     try{await widget.session.startVerification();}
@@ -69,6 +70,7 @@ class _AgeScreenState extends State<AgeScreen>{
   }
   @override Widget build(BuildContext context){
     final s=widget.session;
+    if(showSecurity){return Scaffold(appBar:AppBar(title:const Text('Lahos')),body:SafeArea(child:AccountSecurity(session:s,onClose:()=>setState(()=>showSecurity=false))));}
     final labels={'not_started':'Não iniciada','pending':'Pendente','approved':'Aprovada','rejected':'Rejeitada','expired':'Expirada','revoked':'Revogada'};
     return Scaffold(appBar:AppBar(title:const Text('Maioridade'),actions:[TextButton(onPressed:busy?null:s.logout,child:const Text('Sair'))]),body:SafeArea(child:ListView(padding:const EdgeInsets.all(24),children:[
       const Icon(Icons.verified_user_outlined,size:64),const SizedBox(height:16),
@@ -81,6 +83,7 @@ class _AgeScreenState extends State<AgeScreen>{
       const Text('A integração com um provedor real ainda não está disponível. Não envie documentos ou dados biométricos.'),
       if(s.phase==Phase.ageRequired&&s.ageState!='pending')FilledButton(onPressed:busy?null:start,child:const Text('Solicitar verificação')),
       OutlinedButton(onPressed:busy?null:s.refreshAge,child:const Text('Consultar novamente')),
+      OutlinedButton(onPressed:busy?null:()=>setState(()=>showSecurity=true),child:const Text('Segurança da conta')),
     ])));
   }
 }

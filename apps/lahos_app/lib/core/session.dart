@@ -148,6 +148,39 @@ class Session extends ChangeNotifier {
     discardMedia();
     return asObject(await auth('POST','/v1/media/assets',profile:true,binary:draft.bytes,mediaKind:draft.kind));
   }
+  Future<List<Json>> activeSessions()async{
+    if(!_foreground){throw const ApiError(403);}
+    return asList(asObject(await auth('GET','/v1/auth/sessions'))['items']);
+  }
+  Future<void> revokeSession(String id)async{
+    if(!_foreground||!RegExp(r'^[0-9a-fA-F-]{36}
+    final token=_token;_clear('Sessão local encerrada.');
+    if(token==null)return;
+    try{await api.call('POST','/v1/auth/logout',token:token);}
+    catch(_){if(!signedIn){notice='Sessão local encerrada; revogação no servidor não confirmada.';_notify();}}
+  }
+  @override void dispose(){realtime.dispose();_mediaDraft=null;_disposed=true;_generation++;_timer?.cancel();_token=null;api.close();super.dispose();}
+}
+).hasMatch(id)){throw const ApiError(400);}
+    await auth('DELETE','/v1/auth/sessions/$id');
+  }
+  Future<void> revokeOthers()async{
+    if(!_foreground){throw const ApiError(403);}
+    await auth('POST','/v1/auth/sessions/revoke-others');
+  }
+  Future<void> changePassword(String current,String next)async{
+    if(!_foreground){throw const ApiError(403);}
+    final generation=_generation;
+    try{
+      await auth('PUT','/v1/auth/password',body:{'currentPassword':current,'newPassword':next});
+      if(!_disposed&&generation==_generation){_clear('Senha alterada. Entre novamente.');}
+    }on ApiError catch(e){
+      if(!_disposed&&generation==_generation&&(e.status==0||e.status>=500)){
+        _clear('Resultado da alteração não confirmado. Entre novamente; não repita automaticamente.');
+      }
+      rethrow;
+    }
+  }
   Future<void> logout()async{
     final token=_token;_clear('Sessão local encerrada.');
     if(token==null)return;

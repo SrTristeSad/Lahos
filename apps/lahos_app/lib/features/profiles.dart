@@ -5,6 +5,7 @@ import 'feed.dart' show field,confirm;
 import 'channels.dart' show reportReason;
 import 'feed_api.dart';
 import 'profiles_api.dart';
+import 'account_security.dart';
 import 'messenger.dart' show askText;
 
 class ProfileScreen extends StatefulWidget{
@@ -16,7 +17,7 @@ class _ProfileScreenState extends State<ProfileScreen>{
   late final api=ProfilesApi(widget.session);
   final lookupId=TextEditingController(),name=TextEditingController(),bio=TextEditingController();
   Json? target,editing;
-  bool visible=false,busy=false;
+  bool visible=false,busy=false,showSecurity=false;
   String? error,notice;
   @override void dispose(){lookupId.dispose();name.dispose();bio.dispose();super.dispose();}
   Future<void> perform(Future<void> Function() action,{String? success})async{
@@ -88,6 +89,7 @@ class _ProfileScreenState extends State<ProfileScreen>{
   ])));
   @override Widget build(BuildContext context){
     final s=widget.session,p=editing,t=target;
+    if(showSecurity){return AccountSecurity(session:s,onClose:()=>setState(()=>showSecurity=false));}
     return ListView(padding:const EdgeInsets.all(16),children:[
       Text('Meus perfis',style:Theme.of(context).textTheme.headlineSmall),
       const Text('Um perfil público e até dois alternativos. Somente você vê esta lista de identidades.'),
@@ -122,6 +124,7 @@ class _ProfileScreenState extends State<ProfileScreen>{
       ]))),
       const Divider(),
       const Text('Avatar e capa: envio de mídia indisponível nesta versão.'),
+      OutlinedButton(onPressed:busy?null:()=>setState(()=>showSecurity=true),child:const Text('Segurança da conta')),
       OutlinedButton(onPressed:busy?null:s.refreshAge,child:const Text('Consultar verificação')),
       FilledButton.tonal(onPressed:busy?null:s.logout,child:const Text('Sair')),
     ]);

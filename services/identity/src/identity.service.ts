@@ -49,6 +49,11 @@ export class IdentityService {
   if(!rows[0]) throw new NotFoundException();
   return {profileId:rows[0].id};
  }
+ async messengerTarget(profileId:string){
+  const {rows}=await this.db.pool.query('SELECT p.id,a.age_verified_at FROM profiles p JOIN accounts a ON a.id=p.account_id WHERE p.id=$1 AND p.deleted_at IS NULL',[profileId]);
+  if(!rows[0]) throw new NotFoundException();
+  return {profileId:rows[0].id,ageVerified:!!rows[0].age_verified_at};
+ }
  async health(){await this.db.pool.query('SELECT 1');return {status:'ok',service:'identity'};}
  private token(auth?:string){
   const match=auth?.match(/^Bearer ([a-f0-9]{64})$/);

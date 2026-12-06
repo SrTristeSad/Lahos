@@ -2,6 +2,9 @@ import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import {WebSocket} from 'ws';
+import {createGateway} from '../../gateway/src/gateway.mjs';
 const identity='http://127.0.0.1:4193',trust='http://127.0.0.1:4194',messenger='http://127.0.0.1:4196';
 const children=[];
 async function start(args,env,health){
@@ -102,4 +105,42 @@ test('introductions, review queue, admin delegation and live collections',async(
  assert.equal((await as(newbie,'POST','/collections',{name:'No',kind:'text',keyword:null})).status,403);
  assert.equal((await as(admin,'DELETE','/collections/'+col.data.id)).status,204);
  assert.equal((await as(owner,'GET','/messages')).data.items.length,2);
+});
+
+test('direct messages through Gateway, unread state, profile isolation and realtime',async()=>{
+ const a=await account(),b=await account(),outsider=await account();
+ const alias=await call(identity,'POST','/v1/profiles',{displayName:'Private alias'},b.token);
+ assert.equal(alias.status,201);const alt=alias.data.id;
+ const gateway=createGateway({messengerUrl:messenger,identityUrl:identity});
+ gateway.listen(0,'127.0.0.1');await once(gateway,'listening');
+ const base='http://127.0.0.1:'+gateway.address().port;
+ const ws=new WebSocket(base.replace('http:','ws:')+'/v1/messenger/realtime');
+ try{
+  await once(ws,'open');
+  const ready=once(ws,'message',{signal:AbortSignal.timeout(5000)});
+  ws.send(JSON.stringify({type:'auth',token:b.token,profileId:alt}));
+  assert.deepEqual(JSON.parse((await ready)[0]),{type:'ready'});
+  const chat=await call(base,'POST','/v1/messenger/direct',{targetProfileId:alt},a.token,a.id);
+  assert.equal(chat.status,201);assert.equal(chat.data.peerProfileId,alt);
+  const path='/v1/messenger/direct/'+chat.data.id;
+  const pending=once(ws,'message',{signal:AbortSignal.timeout(5000)});
+  const sent=await call(base,'POST',path+'/messages',{text:'Private message'},a.token,a.id);
+  assert.equal(sent.status,201);assert.equal(typeof sent.data.id,'string');
+  assert.deepEqual(JSON.parse((await pending)[0]),{type:'direct.changed',chatId:chat.data.id});
+  assert.equal((await call(base,'GET',path+'/messages',null,b.token,b.id)).status,404);
+  assert.equal((await call(base,'GET',path+'/messages',null,outsider.token,outsider.id)).status,404);
+  const inbox=await call(base,'GET','/v1/messenger/direct',null,b.token,alt);
+  assert.equal(inbox.data.items[0].unread,1);
+  assert.equal((await call(base,'GET',path+'/messages',null,b.token,alt)).data.items[0].text,'Private message');
+  assert.equal((await call(base,'PUT',path+'/read',{messageId:sent.data.id},b.token,alt)).status,204);
+  assert.equal((await call(base,'GET','/v1/messenger/direct',null,b.token,alt)).data.items[0].unread,0);
+  const reverse=await call(base,'POST','/v1/messenger/direct',{targetProfileId:a.id},b.token,alt);
+  assert.equal(reverse.data.id,chat.data.id);
+  const deleted=await fetch(identity+'/v1/profiles/'+alt,{method:'DELETE',headers:{authorization:'Bearer '+b.token}});
+  assert.equal(deleted.status,204);
+  assert.equal((await call(base,'POST',path+'/messages',{text:'No delivery'},a.token,a.id)).status,404);
+ }finally{
+  ws.terminate();
+  await new Promise(resolve=>gateway.close(resolve));
+ }
 });

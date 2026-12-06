@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {attachRealtimeProxy} from './realtime-proxy.mjs';
 import { randomUUID } from 'node:crypto';
 
 const routes = [
@@ -22,6 +23,11 @@ const socialRoutes=[
  ['POST',/^\/v1\/social\/blocks\/(add|remove)$/]
 ];
 const messengerRoutes=[
+ ['GET',/^\/v1\/messenger\/direct$/],
+ ['POST',/^\/v1\/messenger\/direct$/],
+ ['GET',/^\/v1\/messenger\/direct\/[0-9a-f-]{36}\/messages$/i],
+ ['POST',/^\/v1\/messenger\/direct\/[0-9a-f-]{36}\/messages$/i],
+ ['PUT',/^\/v1\/messenger\/direct\/[0-9a-f-]{36}\/read$/i],
  ['GET',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/(settings|presentations|my-pending|collections|moderation\/(messages|presentations))$/i],
  ['PUT',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/(settings|presentation|members\/[0-9a-f-]{36}\/role)$/i],
  ['POST',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/(collections|moderation\/(messages|presentations)\/[0-9a-f-]{36})$/i],
@@ -44,7 +50,7 @@ const json = (res,status,body) => {
 export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',messengerUrl='http://127.0.0.1:4104',timeoutMs=10000}={}) {
  const identity=new URL(identityUrl),social=new URL(socialUrl),messenger=new URL(messengerUrl);
  for(const u of [identity,social,messenger])if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');
- return http.createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
+ const server=http.createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
   const requestId=randomUUID();
   res.setHeader('x-request-id',requestId);
   res.setHeader('x-content-type-options','nosniff');
@@ -81,4 +87,6 @@ export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='ht
    else res.end();
   }
  });
+ attachRealtimeProxy(server,messenger);
+ return server;
 }

@@ -1,4 +1,5 @@
 import express from 'express';
+import {installDirect} from './direct.mjs';
 import {randomUUID} from 'node:crypto';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,hex=/^[0-9a-f]{64}$/;
 class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}
@@ -9,7 +10,7 @@ function field(body,key,max){
 }
 function url(v){const u=new URL(v);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid dependency URL');return u;}
 const dto=r=>({reviewState:r.review_state,id:r.id,groupId:r.group_id,profileId:r.author_profile_id,text:r.body,parentId:r.parent_id,createdAt:r.created_at,...(r.likes!==undefined?{likes:r.likes,replies:r.replies,liked:r.liked}: {})});
-export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false}){
+export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,events={}}){
  const identity=url(identityUrl),trust=url(trustUrl);
  if(!hex.test(identityKey??'')||!hex.test(trustKey??''))throw new Error('Missing credentials');
  const app=express();app.disable('x-powered-by');app.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});app.use(express.json({limit:'32kb'}));
@@ -216,6 +217,11 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   if(!(await pool.query('DELETE FROM group_collections WHERE group_id=$1 AND id=$2',[a.groupId,id(req.params.collectionId)])).rowCount)throw new ApiError(404,'Collection unavailable');
   res.sendStatus(204);
  });
+ async function targetActive(a,profileId){
+  const target=await call(identity,'messenger-target',identityKey,a.auth,{profileId});
+  if(!target||target.profileId!==profileId||(target.ageVerified!==true&&!allowUnverified))throw new ApiError(404,'Conversation unavailable');
+ }
+ installDirect(app,{pool,actor,blocked,targetActive,id,field,ApiError,events});
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{if(res.headersSent)return next(err);if(err instanceof ApiError)return res.status(err.status).json({message:err.message});if(err.type==='entity.too.large')return res.status(413).json({message:'Request too large'});if(err.type==='entity.parse.failed')return res.status(400).json({message:'Invalid JSON'});res.status(503).json({message:'Messenger unavailable'});});
  return app;

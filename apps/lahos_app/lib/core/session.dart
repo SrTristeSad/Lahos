@@ -20,6 +20,7 @@ class Session extends ChangeNotifier {
   List<Json> profiles=[];
   Session(this.api,{bool enableRealtime=false,SocketConnector connector=nativeConnector}):realtime=Realtime(api.base,enabled:enableRealtime,connect:connector);
   bool get signedIn=>_token!=null;
+  bool get isForeground=>_foreground;
   void _notify(){
     if(_disposed){return;}
     final active=_foreground&&phase==Phase.ready;

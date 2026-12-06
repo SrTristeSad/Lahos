@@ -33,7 +33,7 @@ class Realtime {
   final Uri endpoint;
   final SocketConnector connect;
   final bool enabled;
-  final _events=StreamController<RealtimeEvent>.broadcast();
+  final _events=StreamController<RealtimeEvent>.broadcast(sync:true);
   Stream<RealtimeEvent> get events=>_events.stream;
   String? _token,_profile,_group;
   RealtimeSocket? _socket;

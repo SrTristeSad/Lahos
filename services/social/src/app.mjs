@@ -48,13 +48,13 @@ export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,all
  async function cards(a,ids){
   const response=await call(identity,'/internal/v1/profile-cards',identityKey,a.auth,{profileIds:ids});
   if(!Array.isArray(response?.items)||response.items.length>ids.length)throw new ApiError(503,'Invalid profiles');
-  const allowed=new Set(ids),seen=new Set(),result=[];
+  const allowed=new Set(ids),seen=new Set();
   for(const p of response.items){
    if(!allowed.has(p?.profileId)||seen.has(p.profileId)||typeof p.displayName!=='string'||p.displayName.length>160||(p.bio!==null&&(typeof p.bio!=='string'||p.bio.length>1000)))throw new ApiError(503,'Invalid profiles');
    seen.add(p.profileId);
-   if(!await blocked(a,p.profileId))result.push({profileId:p.profileId,displayName:p.displayName,bio:p.bio});
   }
-  return result;
+  const visible=await Promise.all(response.items.map(async p=>!(await blocked(a,p.profileId))));
+  return response.items.filter((_,i)=>visible[i]).map(p=>({profileId:p.profileId,displayName:p.displayName,bio:p.bio}));
  }
  app.post('/v1/social/profile-cards',async(req,res)=>{
   const a=await actor(req);

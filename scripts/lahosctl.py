@@ -174,16 +174,16 @@ def databases():
         if not role:
             pg_admin("CREATE ROLE "+name+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '"+db_password(s,envs[s])+"';")
         else:
-            safe=pg_admin("SELECT (rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls)::int FROM pg_roles WHERE rolname='"+name+"';")
+            safe=pg_admin("SELECT (rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=pg_roles.oid))::int FROM pg_roles WHERE rolname='"+name+"';")
             if safe!="1":raise Failure("Papel PostgreSQL inseguro: "+name)
         owner=pg_admin("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='"+name+"';")
         if not owner:
             pg_admin("CREATE DATABASE "+name+" OWNER "+name+";")
         elif owner!=name:
             raise Failure("Banco existente pertence a outro papel: "+name)
-        pg_admin("REVOKE CONNECT,TEMPORARY ON DATABASE "+name+" FROM PUBLIC;")
         if db_query(s,envs[s],"SELECT current_user;")!=name:
             raise Failure("Credenciais de banco divergentes: "+s)
+        pg_admin("REVOKE CONNECT,TEMPORARY ON DATABASE "+name+" FROM PUBLIC;")
         print("Banco pronto: "+name)
 
 def migration_body(text):
@@ -316,7 +316,12 @@ def status():
 @contextlib.contextmanager
 def exclusive():
     # This coordinates invocations on one host, not multiple machines.
-    with open("/run/lock/lahosctl.lock","a") as lock:
+    directory=Path("/run/lahosctl")
+    directory.mkdir(mode=0o700,exist_ok=True)
+    if directory.is_symlink() or directory.stat().st_uid!=0 or directory.stat().st_mode & 0o077:
+        raise Failure("Diretorio de bloqueio inseguro.")
+    fd=os.open(directory/"lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"a") as lock:
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError as exc:raise Failure("Outra operacao lahosctl esta em andamento.") from exc
         yield

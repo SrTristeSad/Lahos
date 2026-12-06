@@ -3,6 +3,7 @@ import '../core/api.dart';
 import '../core/session.dart';
 import 'feed.dart';
 import 'channels.dart';
+import 'messenger.dart';
 
 class HomeScreen extends StatefulWidget{
   final Session session;
@@ -17,7 +18,7 @@ class _HomeScreenState extends State<HomeScreen>{
       FeedScreen(key:ValueKey('feed-${s.selectedProfile}'),session:s),
       ChannelsScreen(key:ValueKey('channels-${s.selectedProfile}'),session:s),
       const Center(child:Padding(padding:EdgeInsets.all(24),child:Text('Shorts ainda está indisponível. A distribuição de mídia depende da moderação e verificação de conteúdo.',textAlign:TextAlign.center))),
-      ChatScreen(key:ValueKey('chat-${s.selectedProfile}'),session:s),
+      MessengerScreen(key:ValueKey('chat-${s.selectedProfile}'),session:s),
       ProfileScreen(session:s),
     ];
     return Scaffold(appBar:AppBar(title:const Text('lahos',style:TextStyle(fontWeight:FontWeight.w800)),actions:[IconButton(onPressed:s.refreshAge,tooltip:'Consultar autorização',icon:const Icon(Icons.verified_user_outlined))]),body:SafeArea(child:views[tab]),bottomNavigationBar:NavigationBar(selectedIndex:tab,onDestinationSelected:(v)=>setState(()=>tab=v),destinations:const [
@@ -28,60 +29,6 @@ class _HomeScreenState extends State<HomeScreen>{
       NavigationDestination(icon:Icon(Icons.person_outline),label:'Perfil'),
     ]));
   }
-}
-class ChatScreen extends StatefulWidget{
-  final Session session;
-  const ChatScreen({super.key,required this.session});
-  @override State<ChatScreen> createState()=>_ChatScreenState();
-}
-class _ChatScreenState extends State<ChatScreen>{
-  bool groups=true;
-  @override Widget build(BuildContext context)=>Column(children:[
-    Padding(padding:const EdgeInsets.all(12),child:SegmentedButton<bool>(segments:const [ButtonSegment(value:true,label:Text('Supergrupos')),ButtonSegment(value:false,label:Text('Conversas'))],selected:{groups},onSelectionChanged:(v)=>setState(()=>groups=v.first))),
-    Expanded(child:RemoteList(key:ValueKey(groups),session:widget.session,path:groups?'/v1/messenger/groups':'/v1/messenger/direct',kind:groups?'groups':'direct')),
-  ]);
-}
-class RemoteList extends StatefulWidget{
-  final Session session;
-  final String path,kind;
-  const RemoteList({super.key,required this.session,required this.path,required this.kind});
-  @override State<RemoteList> createState()=>_RemoteListState();
-}
-class _RemoteListState extends State<RemoteList>{
-  List<Json> items=[];String? cursor,error;bool busy=false;int generation=0;
-  @override void initState(){super.initState();load();}
-  Future<void> load({bool more=false})async{
-    if(busy)return;
-    final current=++generation;
-    setState((){busy=true;error=null;});
-    try{
-      final result=asObject(await widget.session.auth('GET',widget.path,profile:true,query:more&&cursor!=null?{'cursor':cursor!}:null));
-      final list=asList(result['items']);
-      if(!mounted||current!=generation)return;
-      setState((){
-        if(more){final ids=items.map((p)=>p['id']).toSet();items=[...items,...list.where((p)=>!ids.contains(p['id']))];}
-        else{items=list;}
-        cursor=result['nextCursor'] is String?result['nextCursor'] as String:null;
-      });
-    }catch(e){
-      if(mounted&&current==generation){setState((){items=[];cursor=null;error=errorText(e);});}
-      // A 403 can also mean resource-specific denial. Do not auto-remount
-      // the feed in a retry loop; the toolbar offers explicit age refresh.
-    }finally{if(mounted&&current==generation)setState(()=>busy=false);}
-  }
-  String text(dynamic v)=>v is String?v:'—';
-  Widget card(Json p)=>switch(widget.kind){
-    'groups'=>Card(child:ListTile(leading:const Icon(Icons.groups_outlined),title:Text(text(p['name'])),subtitle:Text('Participação: ${text(p['presentationState'])}'))),
-    _=>Card(child:ListTile(leading:const Icon(Icons.chat_bubble_outline),title:Text('Perfil ${text(p['peerProfileId'])}'),subtitle:Text('Não lidas: ${p['unread']??'—'}'))),
-  };
-  @override Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
-    Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[Text({'feed':'Feed','channels':'Canais','groups':'Supergrupos','direct':'Conversas'}[widget.kind]??'',style:Theme.of(context).textTheme.headlineSmall),IconButton(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),tooltip:'Atualizar')]),
-    if(error!=null)Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
-    if(busy)const LinearProgressIndicator(),
-    if(!busy&&error==null&&items.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Nenhum registro disponível.')),
-    ...items.map(card),
-    if(cursor!=null)OutlinedButton(onPressed:busy?null:()=>load(more:true),child:const Text('Carregar mais')),
-  ]));
 }
 class ProfileScreen extends StatefulWidget{
   final Session session;

@@ -38,3 +38,14 @@ test('handles upstream failure',async t=>{
  assert.equal(response.status,502);
  assert.deepEqual(await response.json(),{message:'Identity service unavailable'});
 });
+
+
+test('normal Gateway has no restricted-mode routes',async()=>{
+ const gateway=createGateway();gateway.listen(0,'127.0.0.1');await new Promise(r=>gateway.once('listening',r));
+ try{
+  for(const path of ['/internal/v1/restricted-mode/unlock','/v1/restricted-mode/unlock','/internal/v1/restricted-mode/check','/internal/v1/restricted-mode/lock']){
+   const response=await fetch('http://127.0.0.1:'+gateway.address().port+path,{method:'POST',headers:{'content-type':'application/json','x-service-key':'e'.repeat(64),'x-app-edition':'full'},body:'{}'});
+   assert.equal(response.status,404);await response.text();
+  }
+ }finally{await new Promise(r=>gateway.close(r));}
+});

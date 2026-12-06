@@ -1,5 +1,5 @@
 import { Body, Controller, Headers, Post, HttpCode, UnauthorizedException } from '@nestjs/common';
-import { IsUUID, IsOptional, IsIn, IsString, Length } from 'class-validator';
+import { IsUUID, IsOptional, IsIn, IsString, Length, Matches } from 'class-validator';
 import { timingSafeEqual } from 'node:crypto';
 import { IdentityService } from './identity.service';
 class ResolveInput { @IsUUID() profileId!:string; }
@@ -15,10 +15,28 @@ class AgeDecisionInput {
  @IsUUID() requestId!:string;
  @IsIn(['approved','rejected','revoked']) decision!:'approved'|'rejected'|'revoked';
 }
+class RestrictedUnlockInput { @IsString() @Length(12,128) password!:string; }
+class RestrictedCheckInput { @IsString() @Matches(/^restricted_[a-f0-9]{64}$/) restrictedToken!:string; }
 class SocialActorInput { @IsOptional() @IsUUID() profileId?:string; }
 @Controller('internal/v1')
 export class InternalController {
  constructor(private readonly identity:IdentityService){}
+ private restrictedAccess(key?:string){
+  const expected=process.env.RESTRICTED_MODE_DEV_KEY;
+  if(process.env.NODE_ENV==='production'||process.env.ALLOW_RESTRICTED_MODE_DEV!=='true'||!expected||!/^[a-f0-9]{64}$/.test(expected)||!key||!/^[a-f0-9]{64}$/.test(key)||!timingSafeEqual(Buffer.from(key),Buffer.from(expected)))throw new UnauthorizedException();
+ }
+ @Post('restricted-mode/unlock') @HttpCode(200)
+ restrictedUnlock(@Body() body:RestrictedUnlockInput,@Headers('authorization') auth?:string,@Headers('x-service-key') key?:string){
+  this.restrictedAccess(key);return this.identity.unlockRestricted(auth,body.password);
+ }
+ @Post('restricted-mode/check') @HttpCode(200)
+ restrictedCheck(@Body() body:RestrictedCheckInput,@Headers('authorization') auth?:string,@Headers('x-service-key') key?:string){
+  this.restrictedAccess(key);return this.identity.checkRestricted(auth,body.restrictedToken);
+ }
+ @Post('restricted-mode/lock') @HttpCode(200)
+ restrictedLock(@Headers('authorization') auth?:string,@Headers('x-service-key') key?:string){
+  this.restrictedAccess(key);return this.identity.lockRestricted(auth);
+ }
  @Post('age-verification/decision') @HttpCode(200)
  ageDecision(@Body() body:AgeDecisionInput,@Headers('x-service-key') key?:string){
   const expected=process.env.AGE_VERIFIER_KEY;

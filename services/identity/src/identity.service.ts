@@ -138,6 +138,57 @@ export class IdentityService {
    return {eventId:input.eventId,recorded:true};
   });
  }
+ // Restricted mode is a dormant, development-only authorization protocol.
+ // No content endpoint consumes these grants yet.
+ private restrictedHashing=0;
+ private async restrictedSession(auth?:string){
+  const sessionHash=this.token(auth);
+  const {rows}=await this.db.pool.query('SELECT s.account_id,s.restricted_generation,a.password_hash,a.age_verified_at FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=$1 AND s.expires_at>now() AND a.suspended_at IS NULL',[sessionHash]);
+  if(!rows[0])throw new UnauthorizedException();
+  return {sessionHash,account:rows[0].account_id as string,generation:rows[0].restricted_generation as string,passwordHash:rows[0].password_hash as string,verified:!!rows[0].age_verified_at};
+ }
+ async unlockRestricted(auth:string|undefined,password:string){
+  const initial=await this.restrictedSession(auth);
+  if(!initial.verified)throw new HttpException('Age verification required',403);
+  if(this.restrictedHashing>=2)throw new HttpException('Authentication busy',429);
+  this.restrictedHashing++;
+  try{
+   const {rows}=await this.db.pool.query(`INSERT INTO restricted_attempts(account_id,window_start,attempts) VALUES($1,now(),1)
+    ON CONFLICT(account_id) DO UPDATE SET attempts=CASE WHEN restricted_attempts.window_start<=now()-interval '15 minutes' THEN 1 ELSE LEAST(restricted_attempts.attempts+1,6) END,
+    window_start=CASE WHEN restricted_attempts.window_start<=now()-interval '15 minutes' THEN now() ELSE restricted_attempts.window_start END RETURNING attempts`,[initial.account]);
+   if(rows[0].attempts>5)throw new HttpException('Too many unlock attempts',429);
+   if(!(await argon2.verify(initial.passwordHash,password)))throw new UnauthorizedException('Invalid credentials');
+   const grant='restricted_'+randomBytes(32).toString('hex');
+   return await this.db.tx(async c=>{
+    // Lock account before session to match age-revocation and suspension.
+    const fresh=await c.query('SELECT id FROM accounts WHERE id=$1 AND suspended_at IS NULL AND age_verified_at IS NOT NULL AND password_hash=$2 FOR UPDATE',[initial.account,initial.passwordHash]);
+    if(!fresh.rowCount)throw new UnauthorizedException();
+    const session=await c.query('SELECT restricted_generation FROM sessions WHERE token_hash=$1 AND account_id=$2 AND expires_at>now() FOR UPDATE',[initial.sessionHash,initial.account]);
+    if(!session.rowCount)throw new UnauthorizedException();
+    if(session.rows[0].restricted_generation!==initial.generation)throw new ConflictException('Session changed; unlock again');
+    await c.query('UPDATE sessions SET restricted_generation=restricted_generation+1 WHERE token_hash=$1',[initial.sessionHash]);
+    const {rows:grants}=await c.query(`INSERT INTO restricted_grants(session_hash,grant_hash,expires_at)
+     SELECT token_hash,$2,LEAST(expires_at,now()+interval '5 minutes') FROM sessions WHERE token_hash=$1
+     ON CONFLICT(session_hash) DO UPDATE SET grant_hash=excluded.grant_hash,expires_at=excluded.expires_at,created_at=now() RETURNING expires_at`,[initial.sessionHash,digest(grant)]);
+    return {restrictedToken:grant,expiresAt:grants[0].expires_at};
+   });
+  }finally{this.restrictedHashing--;}
+ }
+ async lockRestricted(auth?:string){
+  const sessionHash=this.token(auth);
+  await this.db.tx(async c=>{
+   const session=await c.query('UPDATE sessions SET restricted_generation=restricted_generation+1 WHERE token_hash=$1 AND expires_at>now() RETURNING token_hash',[sessionHash]);
+   if(!session.rowCount)throw new UnauthorizedException();
+   await c.query('DELETE FROM restricted_grants WHERE session_hash=$1',[sessionHash]);
+  });
+  return {locked:true};
+ }
+ async checkRestricted(auth:string|undefined,grant:string){
+  const sessionHash=this.token(auth);
+  const {rows}=await this.db.pool.query(`SELECT EXISTS(SELECT 1 FROM restricted_grants g JOIN sessions s ON s.token_hash=g.session_hash JOIN accounts a ON a.id=s.account_id
+   WHERE g.session_hash=$1 AND g.grant_hash=$2 AND g.expires_at>now() AND s.expires_at>now() AND a.suspended_at IS NULL AND a.age_verified_at IS NOT NULL) AS allowed`,[sessionHash,digest(grant)]);
+  return {allowed:rows[0].allowed===true};
+ }
  async health(){await this.db.pool.query('SELECT 1');return {status:'ok',service:'identity'};}
  private token(auth?:string){
   const match=auth?.match(/^Bearer ([a-f0-9]{64})$/);
@@ -173,7 +224,7 @@ export class IdentityService {
   const ageVerified=await this.db.tx(async c=>{
    const fresh=await c.query('SELECT age_verified_at FROM accounts WHERE id=$1 AND password_hash=$2 AND suspended_at IS NULL FOR UPDATE',[user.id,user.password_hash]);
    if(!fresh.rowCount)throw new UnauthorizedException('Invalid credentials');
-   await c.query("INSERT INTO sessions VALUES($1,$2,now()+interval '24 hours')",[digest(token),user.id]);
+   await c.query("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES($1,$2,now()+interval '24 hours')",[digest(token),user.id]);
    return !!fresh.rows[0].age_verified_at;
   });
   return {accessToken:token,expiresIn:86400,ageVerified};

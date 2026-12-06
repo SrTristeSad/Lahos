@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 const base='http://127.0.0.1:4191/v1';
 let child;
 before(async()=>{
- child=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:'4191',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),AGE_VERIFIER_KEY:'d'.repeat(64),SUBJECT_KEY:'b'.repeat(64)},stdio:'inherit'});
+ child=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:'4191',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),AGE_VERIFIER_KEY:'d'.repeat(64),NODE_ENV:'test',ALLOW_RESTRICTED_MODE_DEV:'true',RESTRICTED_MODE_DEV_KEY:'e'.repeat(64),SUBJECT_KEY:'b'.repeat(64)},stdio:'inherit'});
  for(let i=0;i<100;i++){
   if(child.exitCode!==null) throw new Error('Identity exited');
   try{if((await fetch(base+'/health')).ok)return;}catch{}
@@ -101,4 +101,51 @@ test('age verification is account-wide, provider-only, idempotent and revocable'
  const next=await call('POST','/age-verification/request',{},again.data.accessToken);assert.equal(next.status,200);assert.notEqual(next.data.requestId,requestId);
  const rejected=await fetch('http://127.0.0.1:4191/internal/v1/age-verification/decision',{method:'POST',headers:{'content-type':'application/json','x-service-key':'d'.repeat(64)},body:JSON.stringify({requestId:next.data.requestId,eventId:randomUUID(),decision:'rejected'})});
  assert.equal(rejected.status,200);assert.equal((await call('GET','/age-verification',null,again.data.accessToken)).data.state,'rejected');
+});
+
+
+test('restricted authorization is opt-in, session-bound and revoked on lock or age loss',async()=>{
+ const email=randomUUID()+'@example.test',password='test-restricted-password-123';
+ const reg=await call('POST','/auth/register',{email,password,displayName:'Synthetic'});assert.equal(reg.status,201);
+ const login=await call('POST','/auth/login',{email,password});assert.equal(login.status,200);const token=login.data.accessToken;
+ const second=await call('POST','/auth/login',{email,password});assert.equal(second.status,200);const other=second.data.accessToken;
+ const internal=async(path,body,auth=token,key='e'.repeat(64),port=4191)=>{
+  const r=await fetch('http://127.0.0.1:'+port+'/internal/v1/restricted-mode/'+path,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+auth,'x-service-key':key},body:JSON.stringify(body)});
+  return {status:r.status,data:await r.json()};
+ };
+ assert.equal((await internal('unlock',{password},token,'0'.repeat(64))).status,401);
+ assert.equal((await internal('unlock',{password})).status,403);
+ const req=await call('POST','/age-verification/request',{},token);assert.equal(req.status,200);
+ const decide=decision=>fetch('http://127.0.0.1:4191/internal/v1/age-verification/decision',{method:'POST',headers:{'content-type':'application/json','x-service-key':'d'.repeat(64)},body:JSON.stringify({requestId:req.data.requestId,eventId:randomUUID(),decision})});
+ assert.equal((await decide('approved')).status,200);
+ assert.equal((await internal('unlock',{password:'incorrect-password-123'})).status,401);
+ const a=await internal('unlock',{password});assert.equal(a.status,200);assert.match(a.data.restrictedToken,/^restricted_[a-f0-9]{64}$/);
+ assert.ok(Date.parse(a.data.expiresAt)>Date.now()&&Date.parse(a.data.expiresAt)<=Date.now()+301000);
+ const check=(value,auth=token)=>internal('check',{restrictedToken:value},auth);
+ assert.equal((await check(a.data.restrictedToken)).data.allowed,true);
+ assert.equal((await check(a.data.restrictedToken,other)).data.allowed,false);
+ assert.equal((await call('GET','/profiles',null,a.data.restrictedToken)).status,401);
+ assert.equal((await internal('lock',{})).status,200);
+ assert.equal((await check(a.data.restrictedToken)).data.allowed,false);
+ assert.equal((await call('GET','/profiles',null,token)).status,200);
+ const b=await internal('unlock',{password});assert.equal(b.status,200);
+ assert.equal((await check(b.data.restrictedToken)).data.allowed,true);
+ const c=await internal('unlock',{password});assert.equal(c.status,200);
+ assert.equal((await check(b.data.restrictedToken)).data.allowed,false);
+ assert.equal((await check(c.data.restrictedToken)).data.allowed,true);
+ assert.equal((await decide('revoked')).status,200);
+ assert.equal((await check(c.data.restrictedToken)).data.allowed,false);
+ assert.equal((await call('GET','/profiles',null,token)).status,401);
+ const next=await call('POST','/auth/login',{email,password});assert.equal(next.status,200);assert.equal(next.data.ageVerified,false);
+ assert.equal((await internal('unlock',{password},next.data.accessToken)).status,403);
+});
+
+test('production refuses restricted-mode development credentials',async()=>{
+ const prod=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:'4192',HOST:'127.0.0.1',NODE_ENV:'production',ALLOW_RESTRICTED_MODE_DEV:'true',RESTRICTED_MODE_DEV_KEY:'e'.repeat(64)},stdio:'inherit'});
+ try{
+  let ready=false;
+  for(let i=0;i<100;i++){if(prod.exitCode!==null)throw new Error('Identity exited');try{if((await fetch('http://127.0.0.1:4192/v1/health')).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,100));}
+  assert.ok(ready);
+  const res=await fetch('http://127.0.0.1:4192/internal/v1/restricted-mode/unlock',{method:'POST',headers:{'content-type':'application/json','x-service-key':'e'.repeat(64),authorization:'Bearer '+'a'.repeat(64)},body:JSON.stringify({password:'test-password-12345'})});assert.equal(res.status,401);
+ }finally{if(prod.exitCode===null)await new Promise(r=>{prod.once('exit',r);prod.kill();});}
 });

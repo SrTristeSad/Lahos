@@ -9,3 +9,7 @@ Não utilize dados reais de usuários durante o desenvolvimento. Verificação d
 ## Administração
 
 API administrativa independente em `services/admin`, porta local 4109, não exposta no Gateway. Consulte `services/admin/README.md` para criar o primeiro proprietário e executar os testes. O painel visual e as operações de moderação da rede social permanecem pendentes.
+
+## Modo restrito
+
+O Identity possui uma base de autorização temporária separada da sessão comum (migração 005). Apenas testes sintéticos internos, desabilitada em produção. Não há conteúdo restrito disponível, classificação integrada ou aplicativo completo. Consulte `services/identity/README.md`.

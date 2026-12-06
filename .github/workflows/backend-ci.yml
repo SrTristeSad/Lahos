@@ -226,6 +226,20 @@ jobs:
       - run: find services -type f -name '*.mjs' -print0 | xargs -0 -r -n 1 node --check
   lahosctl-test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: lahos_backup_ci
+          POSTGRES_PASSWORD: test_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lahos_backup_ci -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -233,6 +247,11 @@ jobs:
           python-version: '3.12'
       - run: python -m py_compile scripts/lahosctl.py scripts/lahos_backup.py
       - run: python scripts/test_lahosctl.py
+      - run: python scripts/test_backup_postgres.py
+        env:
+          LAHOS_BACKUP_CI: '1'
+          PGUSER: lahos_backup_ci
+          PGPASSWORD: test_only
   scripts-check:
     runs-on: ubuntu-latest
     steps:

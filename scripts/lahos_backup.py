@@ -26,7 +26,7 @@ def sha256(path):
     return h.hexdigest()
 
 def inventory(root):
-    """No links, special files, unexpected ownership or writable directories."""
+    """Inventory regular files; reject links and special files."""
     result = {}
     for directory, dirs, files in os.walk(root, followlinks=False):
         base = Path(directory)

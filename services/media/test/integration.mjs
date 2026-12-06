@@ -123,3 +123,55 @@ test('group gallery uses original message and respects approval and ban',async()
  assert.equal((await call(a,'POST','/bans/add',{targetProfileId:viewer.id})).status,204);
  assert.equal((await call(viewer,'GET',path+'/media/file')).status,403);
 });
+
+
+test('independent Shorts feed reuses entries, filters subscriptions and respects bans',async()=>{
+ const creator=await account(),other=await account(),viewer=await account();
+ const call=(u,method,path,body)=>fetch(base+path,{method,headers:{...auth(u),...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+ const feed=async(mode,after)=>{
+  const res=await call(viewer,'GET','/v1/shorts/feed?mode='+mode+(after?'&cursor='+after:''));
+  assert.equal(res.status,200);return res.json();
+ };
+ async function channel(u,name){
+  const response=await call(u,'POST','/v1/channels',{name,kind:'shorts'});assert.equal(response.status,201);return '/v1/channels/'+(await response.json()).id;
+ }
+ async function draft(u,path,title){
+  const response=await call(u,'POST',path+'/entries',{kind:'short',section:'shorts',title,text:''});
+  assert.equal(response.status,201);return (await response.json()).id;
+ }
+ async function publish(u,path,entryId){
+  const response=await upload(u,'short',await readFile(join(root,'fixture.mp4')));
+  assert.equal(response.status,202);const {id:assetId}=await response.json();await worker();
+  assert.equal((await call(u,'PUT',path+'/entries/'+entryId+'/publish-media',{assetId})).status,200);
+ }
+ const p=await channel(creator,'Shorts creator A'),q=await channel(other,'Shorts creator B');
+ const first=await draft(creator,p,'First draft'),second=await draft(other,q,'Second draft');
+ const hidden=await draft(creator,p,'Unpublished');
+ await publish(other,q,second);
+ await publish(creator,p,first);
+ const initial=await feed('for-you');
+ assert.deepEqual(initial.items.map(x=>x.id),[first,second]);
+ assert.ok(initial.items.every(x=>x.hasMedia&&!('assetId' in x)&&!('owner_subject' in x)));
+ assert.equal(initial.items[0].mediaPath,p+'/entries/'+first+'/media/file');
+ assert.equal((await feed('for-you',first)).items[0].id,second);
+ assert.equal((await feed('following')).items.length,0);
+ assert.equal((await call(viewer,'PUT',p+'/subscription')).status,204);
+ assert.deepEqual((await feed('following')).items.map(x=>x.id),[first]);
+ const path=p+'/entries/'+first;
+ assert.equal((await call(viewer,'PUT',path+'/like')).status,204);
+ const comment=await call(viewer,'POST',path+'/comments',{text:'Synthetic comment'});
+ assert.equal(comment.status,201);const {id:commentId}=await comment.json();
+ const item=(await feed('following')).items[0];
+ assert.equal(item.likes,1);assert.equal(item.liked,true);assert.equal(item.comments,1);assert.equal(item.subscribed,true);
+ const bytes=await call(viewer,'GET',item.mediaPath);assert.equal(bytes.status,200);await bytes.arrayBuffer();
+ assert.equal((await call(creator,'POST',p+'/bans/add',{commentId})).status,204);
+ assert.deepEqual((await feed('for-you')).items.map(x=>x.id),[second]);
+ assert.equal((await feed('following')).items.length,0);
+ assert.equal((await call(viewer,'GET',item.mediaPath)).status,404);
+ assert.equal((await call(creator,'POST',p+'/bans/remove',{commentId})).status,204);
+ assert.equal((await call(creator,'DELETE',path)).status,204);
+ assert.deepEqual((await feed('for-you')).items.map(x=>x.id),[second]);
+ assert.ok(!(await feed('for-you')).items.some(x=>x.id===hidden));
+ assert.equal((await call(viewer,'GET','/v1/shorts/feed?mode=unknown')).status,400);
+ assert.equal((await fetch(base+'/v1/shorts/feed')).status,401);
+});

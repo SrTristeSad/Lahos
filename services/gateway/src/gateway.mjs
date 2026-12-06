@@ -46,6 +46,7 @@ const messengerRoutes=[
  ['DELETE',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/messages\/[0-9a-f-]{36}\/like$/i]
 ];
 const channelRoutes=[
+ ['GET',/^\/v1\/shorts\/feed$/],
  ['PUT',/^\/v1\/channels\/[0-9a-f-]{36}\/entries\/[0-9a-f-]{36}\/publish-media$/i],
  ['GET',/^\/v1\/channels$/],
  ['POST',/^\/v1\/channels$/],

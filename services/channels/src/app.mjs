@@ -57,6 +57,38 @@ export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,a
  }
  const cursor=req=>req.query.cursor===undefined?null:id(req.query.cursor);
  const page=(rows,items)=>({items,nextCursor:rows.length===20?rows.at(-1).id:null});
+
+ // Independent Shorts surface; all interactions and playback still use the
+ // canonical channel entry. The initial discovery mode is chronological.
+ app.get('/v1/shorts/feed',async(req,res)=>{
+  if(!allowChannelMedia)throw new ApiError(404,'Shorts unavailable');
+  const a=await actor(req),mode=req.query.mode??'for-you',after=cursor(req);
+  if(!['for-you','following'].includes(mode)||Object.keys(req.query).some(k=>!['mode','cursor'].includes(k)))throw new ApiError(400,'Invalid feed query');
+  const {rows}=await pool.query(`
+   SELECT e.*, c.name AS channel_name,c.owner_subject,c.owner_profile_id,
+    EXISTS(SELECT 1 FROM subscriptions s WHERE s.channel_id=c.id AND s.subject=$1) AS subscribed,
+    (SELECT count(*)::int FROM entry_likes l WHERE l.entry_id=e.id) AS likes,
+    EXISTS(SELECT 1 FROM entry_likes l WHERE l.entry_id=e.id AND l.subject=$1) AS liked,
+    (SELECT count(*)::int FROM entry_comments x WHERE x.entry_id=e.id AND x.deleted_at IS NULL) AS comments
+   FROM entries e JOIN channels c ON c.id=e.channel_id
+   WHERE c.kind='shorts' AND e.kind='short' AND e.section='shorts'
+    AND e.state='published' AND e.deleted_at IS NULL AND e.asset_id IS NOT NULL
+    AND ($2::boolean=false OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.channel_id=c.id AND s.subject=$1))
+    AND ($3::uuid IS NULL OR (e.published_at,e.id)<(SELECT published_at,id FROM entries WHERE id=$3 AND kind='short' AND state='published'))
+   ORDER BY e.published_at DESC,e.id DESC LIMIT 20
+  `,[a.subject,mode==='following',after]);
+  // Check each distinct creator channel once per page. Dependency failures
+  // fail closed. Cursor advances through scanned rows, not just visible rows.
+  const checks=new Map();
+  for(const row of rows)if(!checks.has(row.channel_id))checks.set(row.channel_id,visible(a,{id:row.channel_id,owner_subject:row.owner_subject,owner_profile_id:row.owner_profile_id}));
+  const access=await Promise.all([...checks].map(async([cid,check])=>[cid,await check]));
+  const allowed=new Map(access);
+  const items=rows.filter(row=>allowed.get(row.channel_id)).map(row=>{
+   const resource=base+'/'+row.channel_id+'/entries/'+row.id;
+   return {...entryDto(row),publishedAt:row.published_at,channel:{id:row.channel_id,name:row.channel_name},subscribed:row.subscribed,likes:row.likes,liked:row.liked,comments:row.comments,mediaPath:resource+'/media/file',thumbnailPath:resource+'/media/thumbnail'};
+  });
+  res.json({mode,items,nextCursor:rows.length===20?rows.at(-1).id:null});
+ });
  app.post(base,async(req,res)=>{
   const a=await actor(req);exact(req.body,['name','kind']);
   const name=text(req.body.name,100,1),kind=req.body.kind;
@@ -86,7 +118,7 @@ export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,a
   if(typeof section!=='string'||!Object.hasOwn(layout[c.kind],section)||!layout[c.kind][section].includes(kind))throw new ApiError(400,'Content incompatible with channel');
   const title=text(req.body.title,150),body=text(req.body.text,5000,kind==='text'?1:0);
   if(kind!=='text'&&!title)throw new ApiError(400,'Title required');
-  const {rows}=await pool.query('INSERT INTO entries(id,channel_id,kind,section,title,body,state) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *',[randomUUID(),c.id,kind,section,title,body,kind==='text'?'published':'draft']);
+  const {rows}=await pool.query('INSERT INTO entries(id,channel_id,kind,section,title,body,state,published_at) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $7='published' THEN now() ELSE NULL END) RETURNING *',[randomUUID(),c.id,kind,section,title,body,kind==='text'?'published':'draft']);
   res.status(201).json(entryDto(rows[0]));
  });
  app.get(base+'/:channelId/entries',async(req,res)=>{
@@ -118,7 +150,7 @@ export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,a
   if(!claim.ok)throw new ApiError(503,'Media unavailable');
   const meta=await claim.json();
   if(meta.id!==assetId||meta.state!=='ready'||meta.kind!==en.kind)throw new ApiError(503,'Invalid media response');
-  const update=await pool.query("UPDATE entries SET state='published',asset_id=$1 WHERE channel_id=$2 AND id=$3 AND deleted_at IS NULL AND state='draft' RETURNING *",[assetId,c.id,entryId]);
+  const update=await pool.query("UPDATE entries SET state='published',asset_id=$1,published_at=now() WHERE channel_id=$2 AND id=$3 AND deleted_at IS NULL AND state='draft' RETURNING *",[assetId,c.id,entryId]);
   if(!update.rowCount){
    const prior=await pool.query("SELECT * FROM entries WHERE channel_id=$1 AND id=$2 AND asset_id=$3 AND deleted_at IS NULL AND state='published'",[c.id,entryId,assetId]);
    if(!prior.rowCount)throw new ApiError(409,'Entry unavailable');return res.json(entryDto(prior.rows[0]));

@@ -106,6 +106,10 @@ jobs:
         working-directory: services/channels
         env:
           CHANNELS_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_channels_test
+      - run: psql "$CHANNELS_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/003_shorts_feed.sql
+        working-directory: services/channels
+        env:
+          CHANNELS_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_channels_test
       - run: npm test
         working-directory: services/channels
         env:

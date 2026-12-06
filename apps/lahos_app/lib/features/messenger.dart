@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/session.dart';
-import 'feed.dart' show field, profileLabel, dateLabel, confirm;
+import 'feed.dart' show field, profileLabel, dateLabel;
+import '../core/refresh_hints.dart';
 import 'feed_api.dart';
 import 'messenger_api.dart';
 import 'group.dart';
@@ -34,7 +35,9 @@ class _MessengerScreenState extends State<MessengerScreen>{
   List<Json> items=[];
   Json? selected;
   String? error,cursor;
-  @override void initState(){super.initState();load();}
+  late final RefreshHints hints;
+  @override void initState(){super.initState();load();hints=RefreshHints(widget.session.realtime,(e)=>e.type=='direct.changed'||e.type=='ready',(){if(mounted&&!groups&&selected==null&&!busy&&widget.session.isForeground){load();}});}
+  @override void dispose(){hints.dispose();super.dispose();}
   Future<void> load({bool more=false})async{
     if(busy){return;}
     setState((){busy=true;error=null;});
@@ -106,8 +109,10 @@ class _DirectPageState extends State<DirectPage>{
   List<Json> items=[];
   String? cursor,error,notice;
   bool busy=false,writing=false;
-  @override void initState(){super.initState();load();}
-  @override void dispose(){composer.dispose();super.dispose();}
+  late final RefreshHints hints;
+  bool browsingHistory=false;
+  @override void initState(){super.initState();load();hints=RefreshHints(widget.session.realtime,(e)=>e.type=='ready'||(e.type=='direct.changed'&&e.resourceId==widget.id),(){if(mounted&&!busy&&!writing&&!browsingHistory&&widget.session.isForeground){load();}});}
+  @override void dispose(){hints.dispose();composer.dispose();super.dispose();}
   Future<void> load({bool more=false})async{
     if(busy){return;}
     setState((){busy=true;error=null;});
@@ -118,7 +123,7 @@ class _DirectPageState extends State<DirectPage>{
       setState((){
         final ids=items.map((x)=>x['id']).toSet();
         items=more?[...items,...rows.where((x)=>!ids.contains(x['id']))]:rows;
-        cursor=result['nextCursor']?.toString();
+        cursor=result['nextCursor']?.toString();browsingHistory=more;
       });
     }catch(e){if(mounted){setState((){items=[];cursor=null;error=errorText(e);});}}
     finally{if(mounted){setState(()=>busy=false);}}
@@ -138,8 +143,9 @@ class _DirectPageState extends State<DirectPage>{
     finally{if(mounted){setState(()=>writing=false);}}
   }
   @override Widget build(BuildContext context)=>Column(children:[
-    Row(children:[IconButton(onPressed:writing?null:widget.onClose,icon:const Icon(Icons.arrow_back),tooltip:'Voltar'),Expanded(child:Text(profileLabel(widget.session,widget.peer),maxLines:2,overflow:TextOverflow.ellipsis)),IconButton(onPressed:busy||writing?null:()=>load(),icon:const Icon(Icons.refresh),tooltip:'Atualizar')]),
+    Row(children:[IconButton(onPressed:writing?null:widget.onClose,icon:const Icon(Icons.arrow_back),tooltip:'Voltar'),Expanded(child:Text(widget.peer.isEmpty?'Conversa privada':profileLabel(widget.session,widget.peer),maxLines:2,overflow:TextOverflow.ellipsis)),IconButton(onPressed:busy||writing?null:()=>load(),icon:const Icon(Icons.refresh),tooltip:'Atualizar')]),
     if(error!=null)Text(error!),if(notice!=null)Text(notice!),if(busy)const LinearProgressIndicator(),
+    if(browsingHistory)const Text('Histórico aberto. Atualize para voltar às mensagens recentes.'),
     Expanded(child:ListView(reverse:true,padding:const EdgeInsets.all(12),children:[
       for(final m in items)Align(alignment:m['profileId']==widget.session.selectedProfile?Alignment.centerRight:Alignment.centerLeft,child:Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[Text(field(m,'text')),Text(dateLabel(field(m,'createdAt')),style:Theme.of(context).textTheme.bodySmall)])))),
       if(cursor!=null)OutlinedButton(onPressed:busy||writing?null:()=>load(more:true),child:const Text('Mensagens anteriores')),

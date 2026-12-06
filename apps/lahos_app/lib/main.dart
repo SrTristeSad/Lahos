@@ -5,7 +5,7 @@ import 'features/auth.dart';
 import 'features/home.dart';
 
 void main(){
-  try{runApp(LahosApp(session:Session(Gateway.fromEnvironment())));}
+  try{runApp(LahosApp(session:Session(Gateway.fromEnvironment(),enableRealtime:true)));}
   on ArgumentError{runApp(const MaterialApp(home:Scaffold(body:Center(child:Text('Configuração inválida do servidor.')))));}
 }
 class LahosApp extends StatefulWidget{
@@ -16,6 +16,7 @@ class LahosApp extends StatefulWidget{
 class _LahosAppState extends State<LahosApp> with WidgetsBindingObserver{
   @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);}
   @override void didChangeAppLifecycleState(AppLifecycleState state){
+    widget.session.setForeground(state==AppLifecycleState.resumed);
     if(state==AppLifecycleState.resumed&&widget.session.signedIn){widget.session.refreshAge();}
   }
   @override void dispose(){WidgetsBinding.instance.removeObserver(this);widget.session.dispose();super.dispose();}

@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'api.dart';
+import 'realtime.dart';
 
 enum Phase { signedOut, checking, ageRequired, ready, unavailable }
 class Session extends ChangeNotifier {
   final Gateway api;
+  final Realtime realtime;
+  bool _foreground=true;
+  int _profileEpoch=0;
   String? _token;
   DateTime? _expiry;
   Timer? _timer;
@@ -14,9 +18,18 @@ class Session extends ChangeNotifier {
   String ageState='not_started';
   String? expiresAt,notice,selectedProfile;
   List<Json> profiles=[];
-  Session(this.api);
+  Session(this.api,{bool enableRealtime=false,SocketConnector connector=nativeConnector}):realtime=Realtime(api.base,enabled:enableRealtime,connect:connector);
   bool get signedIn=>_token!=null;
-  void _notify(){if(!_disposed)notifyListeners();}
+  void _notify(){
+    if(_disposed){return;}
+    final active=_foreground&&phase==Phase.ready;
+    realtime.bind(active?_token:null,active?selectedProfile:null);
+    notifyListeners();
+  }
+  void setForeground(bool value){
+    _foreground=value;
+    if(!value){_profileEpoch++;realtime.bind(null,null);}
+  }
   void _clear([String? reason]){
     _generation++;_timer?.cancel();_token=null;_expiry=null;
     profiles=[];selectedProfile=null;ageState='not_started';expiresAt=null;
@@ -36,21 +49,22 @@ class Session extends ChangeNotifier {
     await refreshAge();
   }
   Future<dynamic> auth(String method,String path,{Json? body,Map<String,String>? query,bool profile=false})async{
-    if(profile&&(phase!=Phase.ready||selectedProfile==null))throw const ApiError(403);
+    if(profile&&(phase!=Phase.ready||selectedProfile==null||!_foreground))throw const ApiError(403);
     final token=_token;
     if(token==null||_expiry==null||!DateTime.now().isBefore(_expiry!)){_clear('Entre novamente.');throw const ApiError(401);}
     final generation=_generation;
     final activeProfile=selectedProfile;
+    final epoch=_profileEpoch;
     try{
       final value=await api.call(method,path,token:token,profile:profile?activeProfile:null,body:body,query:query);
-      if(_disposed||generation!=_generation||(profile&&(phase!=Phase.ready||activeProfile!=selectedProfile)))throw const ApiError(401);
+      if(_disposed||generation!=_generation||(profile&&(phase!=Phase.ready||activeProfile!=selectedProfile||epoch!=_profileEpoch||!_foreground)))throw const ApiError(0);
       return value;
-    }on ApiError catch(e){if(generation==_generation&&e.status==401)_clear('Sessão inválida ou revogada.');rethrow;}
+    }on ApiError catch(e){if(generation==_generation&&e.status==401&&(!profile||(epoch==_profileEpoch&&activeProfile==selectedProfile)))_clear('Sessão inválida ou revogada.');rethrow;}
   }
   Future<void> refreshAge()async{
     if(!signedIn||phase==Phase.checking)return;
     final generation=_generation;
-    phase=Phase.checking;profiles=[];selectedProfile=null;notice=null;_notify();
+    _profileEpoch++;phase=Phase.checking;profiles=[];selectedProfile=null;notice=null;_notify();
     try{
       final status=asObject(await auth('GET','/v1/age-verification'));
       ageState=status['state'] is String?status['state'] as String:'unknown';
@@ -70,7 +84,9 @@ class Session extends ChangeNotifier {
     final public=items.where((p)=>p['slot']==0);
     if(public.isEmpty)throw const ApiError(0);
     final defaults=items.where((p)=>p['interaction_default']==true);
-    profiles=items;selectedProfile=(defaults.isEmpty?public.first:defaults.first)['id'] as String;
+    final next=(defaults.isEmpty?public.first:defaults.first)['id'] as String;
+    if(next!=selectedProfile){_profileEpoch++;}
+    profiles=items;selectedProfile=next;
     if(notify)_notify();
   }
   Future<void> chooseProfile(String id)async{
@@ -89,5 +105,5 @@ class Session extends ChangeNotifier {
     try{await api.call('POST','/v1/auth/logout',token:token);}
     catch(_){if(!signedIn){notice='Sessão local encerrada; revogação no servidor não confirmada.';_notify();}}
   }
-  @override void dispose(){_disposed=true;_generation++;_timer?.cancel();_token=null;api.close();super.dispose();}
+  @override void dispose(){realtime.dispose();_disposed=true;_generation++;_timer?.cancel();_token=null;api.close();super.dispose();}
 }

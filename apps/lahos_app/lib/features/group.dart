@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/session.dart';
+import '../core/refresh_hints.dart';
 import 'feed.dart' show field,profileLabel,dateLabel,confirm;
 import 'channels.dart' show reportReason;
 import 'feed_api.dart';
@@ -32,8 +33,10 @@ class _GroupPageState extends State<GroupPage>{
   bool get moderator=>['owner','admin'].contains(settings?['role']);
   bool get owner=>settings?['role']=='owner';
   bool get disabled=>busy||writing;
-  @override void initState(){super.initState();load();}
-  @override void dispose(){composer.dispose();target.dispose();collectionName.dispose();keyword.dispose();super.dispose();}
+  late final RefreshHints hints;
+  bool browsingHistory=false;
+  @override void initState(){super.initState();load();hints=RefreshHints(widget.session.realtime,(e)=>e.type=='ready'||(e.type=='group.changed'&&e.resourceId==widget.id),(){if(mounted&&!disabled&&!browsingHistory&&widget.session.isForeground&&['messages','highlights','replies','collection'].contains(view)){load();}});}
+  @override void dispose(){hints.dispose();widget.session.realtime.watchGroup(null);composer.dispose();target.dispose();collectionName.dispose();keyword.dispose();super.dispose();}
   List<String> choices(bool mod)=>['messages','highlights','presentations','my-pending','collections',if(mod)...['moderation/presentations','moderation/messages','settings']];
   Future<void> load({bool more=false})async{
     if(busy){return;}
@@ -72,14 +75,15 @@ class _GroupPageState extends State<GroupPage>{
         moderationMode=modes.containsKey(current['moderationMode'])?current['moderationMode'] as String:'free';
         final ids=items.map((x)=>x['id']).toSet();
         items=more?[...items,...filtered.where((x)=>!ids.contains(x['id']))]:filtered;
-        cursor=page['nextCursor'] is String?page['nextCursor'] as String:null;
+        cursor=page['nextCursor'] is String?page['nextCursor'] as String:null;browsingHistory=more;
       });
-    }catch(e){if(mounted){setState((){settings=null;items=[];cursor=null;parent=null;collection=null;view='messages';error=errorText(e);});}}
+      widget.session.realtime.watchGroup(allowed?widget.id:null);
+    }catch(e){if(mounted){widget.session.realtime.watchGroup(null);setState((){settings=null;items=[];cursor=null;parent=null;collection=null;view='messages';error=errorText(e);});}}
     finally{if(mounted){setState(()=>busy=false);}}
   }
   void select(String next,{Json? reply,Json? selectedCollection}){
     if(disabled){return;}
-    setState((){view=next;parent=reply;collection=selectedCollection;items=[];cursor=null;notice=null;composer.clear();});
+    setState((){view=next;parent=reply;collection=selectedCollection;items=[];cursor=null;browsingHistory=false;notice=null;composer.clear();});
     load();
   }
   Future<void> action(Future<void> Function() work,String success,{bool reload=true,bool close=false})async{
@@ -193,6 +197,7 @@ class _GroupPageState extends State<GroupPage>{
     Text('Participando como ${profileLabel(widget.session,widget.session.selectedProfile??'')}'),
     if(error!=null)Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
     if(notice!=null)Text(notice!),if(busy)const LinearProgressIndicator(),
+    if(browsingHistory)const Text('Histórico aberto. Atualize para voltar às mensagens recentes.'),
     if(settings!=null)...[
       Text('${roles[settings!['role']]??'Membro'} · ${participation[settings!['presentationState']]??'Indisponível'}'),
       if(settings!['role']=='member')TextButton(onPressed:disabled?null:()async{

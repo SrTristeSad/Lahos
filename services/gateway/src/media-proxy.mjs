@@ -11,7 +11,7 @@ export function createMediaProxy(upstream,channels,messenger){
   const upload=req.method==='POST'&&raw==='/v1/media/assets';
   const fromChannel=req.method==='GET'&&channelFile.test(raw);
   const fromGroup=req.method==='GET'&&groupFile.test(raw);
-  if(!upload&&!fromGroup&&!fromChannel&&!(req.method==='GET'&&asset.test(raw)))return false;
+  if(!upload&&!fromGroup&&!fromChannel&&!(req.method==='GET'&&(asset.test(raw)||raw==='/v1/media/capabilities'||raw==='/v1/media/assets')))return false;
   const reply=(status,message)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({message}));};
   if(active>=8){reply(429,'Media capacity reached');return true;}
   const headers={'x-request-id':requestId};

@@ -5,7 +5,7 @@ import 'features/auth.dart';
 import 'features/home.dart';
 
 void main(){
-  try{runApp(LahosApp(session:Session(Gateway.fromEnvironment(),enableRealtime:true)));}
+  try{runApp(LahosApp(session:Session(Gateway.fromEnvironment(),enableRealtime:true,enableMediaDev:const bool.fromEnvironment('LAHOS_MEDIA_DEV'))));}
   on ArgumentError{runApp(const MaterialApp(home:Scaffold(body:Center(child:Text('Configuração inválida do servidor.')))));}
 }
 class LahosApp extends StatefulWidget{

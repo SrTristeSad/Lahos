@@ -1,12 +1,19 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'api.dart';
 import 'realtime.dart';
+import 'media_data.dart';
 
 enum Phase { signedOut, checking, ageRequired, ready, unavailable }
 class Session extends ChangeNotifier {
   final Gateway api;
   final Realtime realtime;
+  final bool enableMediaDev;
+  MediaDraft? _mediaDraft;
+  bool _pickingMedia=false;
+  bool get pickingMedia=>_pickingMedia;
+  MediaDraft? get mediaDraft=>phase==Phase.ready&&_mediaDraft?.profileId==selectedProfile?_mediaDraft:null;
   bool _foreground=true;
   int _profileEpoch=0;
   String? _token;
@@ -18,21 +25,22 @@ class Session extends ChangeNotifier {
   String ageState='not_started';
   String? expiresAt,notice,selectedProfile;
   List<Json> profiles=[];
-  Session(this.api,{bool enableRealtime=false,SocketConnector connector=nativeConnector}):realtime=Realtime(api.base,enabled:enableRealtime,connect:connector);
+  Session(this.api,{bool enableRealtime=false,this.enableMediaDev=false,SocketConnector connector=nativeConnector}):realtime=Realtime(api.base,enabled:enableRealtime,connect:connector);
   bool get signedIn=>_token!=null;
   bool get isForeground=>_foreground;
   void _notify(){
     if(_disposed){return;}
     final active=_foreground&&phase==Phase.ready;
+    if(phase!=Phase.checking&&(phase!=Phase.ready||_mediaDraft?.profileId!=selectedProfile)){_mediaDraft=null;}
     realtime.bind(active?_token:null,active?selectedProfile:null);
     notifyListeners();
   }
   void setForeground(bool value){
     _foreground=value;
-    if(!value){_profileEpoch++;realtime.bind(null,null);}
+    if(!value){_profileEpoch++;_mediaDraft=null;realtime.bind(null,null);}
   }
   void _clear([String? reason]){
-    _generation++;_timer?.cancel();_token=null;_expiry=null;
+    _generation++;_timer?.cancel();_mediaDraft=null;_token=null;_expiry=null;
     profiles=[];selectedProfile=null;ageState='not_started';expiresAt=null;
     phase=Phase.signedOut;notice=reason;_notify();
   }
@@ -49,7 +57,8 @@ class Session extends ChangeNotifier {
     _timer?.cancel();_timer=Timer(Duration(seconds:seconds),()=>_clear('Sessão expirada.'));
     await refreshAge();
   }
-  Future<dynamic> auth(String method,String path,{Json? body,Map<String,String>? query,bool profile=false})async{
+  Future<dynamic> auth(String method,String path,{Json? body,Map<String,String>? query,bool profile=false,Uint8List? binary,String? mediaKind})async{
+    if(binary!=null&&(!enableMediaDev||!kDebugMode||!profile)){throw const ApiError(403);}
     if(profile&&(phase!=Phase.ready||selectedProfile==null||!_foreground))throw const ApiError(403);
     final token=_token;
     if(token==null||_expiry==null||!DateTime.now().isBefore(_expiry!)){_clear('Entre novamente.');throw const ApiError(401);}
@@ -57,7 +66,7 @@ class Session extends ChangeNotifier {
     final activeProfile=selectedProfile;
     final epoch=_profileEpoch;
     try{
-      final value=await api.call(method,path,token:token,profile:profile?activeProfile:null,body:body,query:query);
+      final value=await api.call(method,path,token:token,profile:profile?activeProfile:null,body:body,query:query,binary:binary,mediaKind:mediaKind);
       if(_disposed||generation!=_generation||(profile&&(phase!=Phase.ready||activeProfile!=selectedProfile||epoch!=_profileEpoch||!_foreground)))throw const ApiError(0);
       return value;
     }on ApiError catch(e){if(generation==_generation&&e.status==401&&(!profile||(epoch==_profileEpoch&&activeProfile==selectedProfile)))_clear('Sessão inválida ou revogada.');rethrow;}
@@ -110,11 +119,39 @@ class Session extends ChangeNotifier {
     await auth('DELETE','/v1/profiles/$id');
     await reloadProfiles();
   }
+  // The Android system picker may temporarily take the app out of the
+  // foreground. Keep the selection only after the same session and identity
+  // have passed the resume authorization check.
+  Future<void> stageMedia(String kind,Future<Uint8List?> Function() picker)async{
+    final owner=selectedProfile,generation=_generation;
+    if(!enableMediaDev||!kDebugMode||!_foreground||phase!=Phase.ready||owner==null||_pickingMedia||!mediaKinds.contains(kind)){throw const ApiError(403);}
+    _pickingMedia=true;_mediaDraft=null;_notify();
+    try{
+      final bytes=await picker();
+      if(bytes==null){return;}
+      if(!validMedia(kind,bytes)){throw const ApiError(415);}
+      for(var i=0;i<100&&!_disposed&&generation==_generation&&(!_foreground||phase==Phase.checking);i++){
+        await Future<void>.delayed(const Duration(milliseconds:200));
+      }
+      if(_disposed||generation!=_generation||!_foreground||phase!=Phase.ready||selectedProfile!=owner){throw const ApiError(403);}
+      _mediaDraft=MediaDraft(owner,kind,bytes);
+    }finally{_pickingMedia=false;_notify();}
+  }
+  void discardMedia(){_mediaDraft=null;_notify();}
+  Future<Json> uploadMedia()async{
+    final draft=mediaDraft;
+    if(draft==null||!enableMediaDev||!kDebugMode||!_foreground){throw const ApiError(403);}
+    final capabilities=asObject(await auth('GET','/v1/media/capabilities',profile:true));
+    if(capabilities['uploadEnabled']!=true||capabilities['syntheticOnly']!=true||mediaDraft!=draft){throw const ApiError(403);}
+    // An uncertain response must not automatically repeat the upload.
+    discardMedia();
+    return asObject(await auth('POST','/v1/media/assets',profile:true,binary:draft.bytes,mediaKind:draft.kind));
+  }
   Future<void> logout()async{
     final token=_token;_clear('Sessão local encerrada.');
     if(token==null)return;
     try{await api.call('POST','/v1/auth/logout',token:token);}
     catch(_){if(!signedIn){notice='Sessão local encerrada; revogação no servidor não confirmada.';_notify();}}
   }
-  @override void dispose(){realtime.dispose();_disposed=true;_generation++;_timer?.cancel();_token=null;api.close();super.dispose();}
+  @override void dispose(){realtime.dispose();_mediaDraft=null;_disposed=true;_generation++;_timer?.cancel();_token=null;api.close();super.dispose();}
 }

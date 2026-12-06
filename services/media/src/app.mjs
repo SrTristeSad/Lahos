@@ -6,7 +6,7 @@ import {assetPath,formatOf,MAX_UPLOAD,UUID} from './storage.mjs';
 const hex=/^[0-9a-f]{64}$/;
 class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}
 const dto=r=>({id:r.id,kind:r.kind,state:r.state,classification:r.classification,width:r.width,height:r.height,durationSeconds:r.duration_seconds,outputBytes:r.output_bytes,createdAt:r.created_at});
-export function createMedia({pool,root,identityUrl,identityKey,allowUnverified=false,channelKey,allowChannelMedia=false,groupKey,allowGroupMedia=false,classificationKey,allowClassification=false}){
+export function createMedia({pool,root,identityUrl,identityKey,allowUnverified=false,channelKey,allowChannelMedia=false,groupKey,allowGroupMedia=false,classificationKey,allowClassification=false,allowUploads=false}){
  const upstream=new URL(identityUrl);
  if(!['http:','https:'].includes(upstream.protocol)||upstream.username||upstream.password||upstream.pathname!=='/'||upstream.search||upstream.hash||!hex.test(identityKey??''))throw new Error('Invalid Identity configuration');
  const app=express();app.disable('x-powered-by');
@@ -23,7 +23,21 @@ export function createMedia({pool,root,identityUrl,identityKey,allowUnverified=f
   if(!hex.test(a.subject??'')||a.profileId!==profileId.toLowerCase())throw new ApiError(503,'Invalid identity response');
   if(a.ageVerified!==true&&!allowUnverified)throw new ApiError(403,'Age verification required');return a;
  }
+ app.get('/v1/media/capabilities',async(req,res)=>{
+  await actor(req);
+  res.json({uploadEnabled:allowUploads,syntheticOnly:true,publicationEnabled:false,photoMaxBytes:8*1024*1024,videoMaxBytes:MAX_UPLOAD,formats:{photo:['jpeg','png'],video:['mp4'],short:['mp4']}});
+ });
+ app.get('/v1/media/assets',async(req,res)=>{
+  const a=await actor(req);
+  if(Object.keys(req.query).length)throw new ApiError(400,'Invalid query');
+  const {rows}=await pool.query('SELECT * FROM assets WHERE owner_subject=$1 AND owner_profile_id=$2 ORDER BY created_at DESC,id DESC LIMIT 20',[a.subject,a.profileId]);
+  res.json({items:rows.map(dto)});
+ });
  let uploads=0;
+ function uploadGate(req,res,next){
+  if(!allowUploads)return res.status(403).json({message:'Development uploads disabled'});
+  next();
+ }
  function reserve(req,res,next){
   if(uploads>=2)return res.status(429).json({message:'Upload capacity reached'});
   const raw=req.get('content-length');
@@ -37,7 +51,7 @@ export function createMedia({pool,root,identityUrl,identityKey,allowUnverified=f
   const release=()=>{if(!done){done=true;uploads--;}};
   res.once('finish',release);res.once('close',release);next();
  }
- app.post('/v1/media/assets',reserve,async(req,res,next)=>{req.actor=await actor(req);next();},express.raw({type:'application/octet-stream',limit:MAX_UPLOAD,inflate:false}),async(req,res)=>{
+ app.post('/v1/media/assets',uploadGate,reserve,async(req,res,next)=>{req.actor=await actor(req);next();},express.raw({type:'application/octet-stream',limit:MAX_UPLOAD,inflate:false}),async(req,res)=>{
   const a=req.actor,kind=req.get('x-media-kind'),body=req.body;
   if(!Buffer.isBuffer(body)||!body.length||body.length!==Number(req.get('content-length')))throw new ApiError(400,'Invalid binary body');
   const format=formatOf(body);
@@ -64,7 +78,7 @@ export function createMedia({pool,root,identityUrl,identityKey,allowUnverified=f
  app.get('/v1/media/assets/:assetId',async(req,res)=>res.json(dto(await owned(req))));
  for(const type of ['file','thumbnail'])app.get('/v1/media/assets/:assetId/'+type,async(req,res,next)=>{
   const a=await owned(req);
-  if(a.state!=='ready'||a.classification!=='standard'||(type==='thumbnail'&&a.kind==='photo'))throw new ApiError(404,'File unavailable');
+  if(!allowUploads||a.state!=='ready'||a.classification!=='standard'||(type==='thumbnail'&&a.kind==='photo'))throw new ApiError(404,'File unavailable');
   const suffix=type==='thumbnail'?'thumb.jpg':a.kind==='photo'?'jpg':'mp4';
   res.type(suffix==='mp4'?'video/mp4':'image/jpeg');
   res.sendFile(assetPath(root,a.id,suffix),{acceptRanges:false,cacheControl:false,dotfiles:'deny'},err=>{if(err)next(err);});

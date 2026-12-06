@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'media_data.dart';
 
 typedef Json = Map<String,dynamic>;
 class ApiError implements Exception {
@@ -12,6 +14,8 @@ class ApiError implements Exception {
     401 => 'Credenciais inválidas ou sessão encerrada.',
     403 => 'Acesso indisponível para esta conta.',
     404 => 'Recurso indisponível.',
+    413 => 'Arquivo maior que o limite permitido.',
+    415 => 'Formato de arquivo não aceito.',
     409 => 'Operação indisponível ou conflitante.',
     429 => 'Muitas tentativas. Tente mais tarde.',
     503 => 'Serviço temporariamente indisponível.',
@@ -41,7 +45,8 @@ class Gateway {
     Uri.parse(const String.fromEnvironment('LAHOS_API_URL',defaultValue:'https://lahos.invalid')),
     localDebug:const bool.fromEnvironment('LAHOS_ALLOW_LOCAL_HTTP'),
   );
-  Future<dynamic> call(String method,String path,{String? token,String? profile,Json? body,Map<String,String>? query})async{
+  Future<dynamic> call(String method,String path,{String? token,String? profile,Json? body,Map<String,String>? query,Uint8List? binary,String? mediaKind})async{
+    if(binary!=null&&(!kDebugMode||method!='POST'||path!='/v1/media/assets'||body!=null||mediaKind==null||!validMedia(mediaKind,binary))){throw const ApiError(400);}
     if(!path.startsWith('/v1/')||path.contains('..')||path.contains('?')||path.contains('#'))throw ArgumentError('Rota inválida');
     final req=http.Request(method,base.replace(path:path,queryParameters:query))
       ..followRedirects=false
@@ -49,8 +54,10 @@ class Gateway {
     if(token!=null)req.headers['Authorization']='Bearer $token';
     if(profile!=null)req.headers['X-Profile-Id']=profile;
     if(body!=null){req.headers['Content-Type']='application/json';req.body=jsonEncode(body);}
+    if(binary!=null){req.headers['Content-Type']='application/octet-stream';req.headers['X-Media-Kind']=mediaKind!;req.bodyBytes=binary;}
+    final timeout=Duration(seconds:binary==null?15:65);
     try{
-      final response=await client.send(req).timeout(const Duration(seconds:15));
+      final response=await client.send(req).timeout(timeout);
       if(response.statusCode<200||response.statusCode>=300){
         final sub=response.stream.listen((_){});
         await sub.cancel();throw ApiError(response.statusCode);

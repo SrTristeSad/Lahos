@@ -50,9 +50,13 @@ test('private image, video and short processing through Gateway',async()=>{
  const image=join(root,'fixture.png'),video=join(root,'fixture.mp4'),landscape=join(root,'landscape.mp4');
  await run('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=c=blue:s=64x96','-frames:v','1','-threads','1',image]);
  for(const [file,size] of [[video,'64x96'],[landscape,'96x64']])await run('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=c=red:s='+size+':r=10','-t','1','-c:v','libx264','-threads','1','-pix_fmt','yuv420p',file]);
+ const cap=await fetch(base+'/v1/media/capabilities',{headers:auth(a)});assert.equal(cap.status,200);assert.equal((await cap.json()).uploadEnabled,true);
+ assert.equal((await fetch(base+'/v1/media/assets')).status,401);
  const img=await readFile(image);
  assert.equal((await upload(a,'photo',Buffer.from('not media'))).status,415);
  const response=await upload(a,'photo',img);assert.equal(response.status,202);const asset=await response.json();assert.equal(asset.state,'queued');
+ const own=await (await fetch(base+'/v1/media/assets',{headers:auth(a)})).json();assert.ok(own.items.some(x=>x.id===asset.id));
+ const other=await (await fetch(base+'/v1/media/assets',{headers:auth(b)})).json();assert.equal(other.items.length,0);
  assert.equal((await get(b,asset.id)).status,404);assert.equal((await get(a,asset.id,'/file')).status,404);
  await worker();
  const ready=await (await get(a,asset.id)).json();assert.equal(ready.state,'ready');assert.equal(ready.classification,'pending');assert.ok(ready.width>0);
@@ -216,4 +220,5 @@ test('restricted media stays inaccessible to owners and ordinary publication rou
  const strict='http://127.0.0.1:4205';
  await start(['src/main.mjs'],{...env,PORT:'4205',NODE_ENV:'production'},strict+'/health');
  assert.equal((await classify(id,'blocked',randomUUID(),'6'.repeat(64),strict)).status,404);
+ const strictUpload=await fetch(strict+'/v1/media/assets',{method:'POST',headers:{...auth(a),'content-type':'application/octet-stream','x-media-kind':'photo'},body:Buffer.from([255,216,255])});assert.equal(strictUpload.status,403);
 });

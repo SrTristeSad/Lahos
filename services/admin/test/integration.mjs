@@ -4,6 +4,7 @@ import {once} from 'node:events';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {Pool} from 'pg';
+import {fileURLToPath} from 'node:url';
 import {bootstrapOwner} from '../src/security.mjs';
 import {createAdmin} from '../src/app.mjs';
 import {createGateway} from '../../gateway/src/gateway.mjs';
@@ -14,7 +15,7 @@ test('separate admin auth, roles, audit and revocation',async()=>{
  const identity='http://127.0.0.1:4201',trust='http://127.0.0.1:4202',socialUrl='http://127.0.0.1:4203',key='d'.repeat(64);
  const child=spawn(process.execPath,['../identity/dist/main.js'],{env:{...process.env,HOST:'127.0.0.1',PORT:'4201',SERVICE_KEY_ADMIN:key,SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MESSENGER:'c'.repeat(64),SERVICE_KEY_TRUST:'a'.repeat(64),SERVICE_KEY_SOCIAL:'f'.repeat(64)},stdio:'inherit'});
  const children=[child];
- const app=await createAdmin({pool,identityUrl:identity,identityKey:key,trustUrl:trust,reportKey:'9'.repeat(64),moderation:{social:{url:socialUrl,key:'6'.repeat(64)}}}),server=app.listen(0,'127.0.0.1');await once(server,'listening');
+ const app=await createAdmin({pool,webRoot:fileURLToPath(new URL('../web/dist/',import.meta.url)),identityUrl:identity,identityKey:key,trustUrl:trust,reportKey:'9'.repeat(64),moderation:{social:{url:socialUrl,key:'6'.repeat(64)}}}),server=app.listen(0,'127.0.0.1');await once(server,'listening');
  const base='http://127.0.0.1:'+server.address().port;
  const gateway=createGateway({identityUrl:identity,socialUrl});gateway.listen(0,'127.0.0.1');await once(gateway,'listening');
  async function call(method,path,body,token){
@@ -22,6 +23,13 @@ test('separate admin auth, roles, audit and revocation',async()=>{
   return {status:response.status,data:response.status===204?null:await response.json()};
  }
  try{
+  const page=await fetch(base+'/');assert.equal(page.status,200);
+  assert.match(page.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+  assert.equal(page.headers.get('cache-control'),'no-store');
+  const html=await page.text();assert.match(html,/Lahos Admin/);
+  const asset=html.match(/src="(\/assets\/[^"]+\.js)"/)?.[1];assert.ok(asset);
+  assert.equal((await fetch(base+asset)).status,200);
+  assert.equal((await fetch(base+'/admin/v1/unknown')).status,404);
   let healthy=false;
   for(let i=0;i<100;i++){if(child.exitCode!==null)throw new Error('Identity exited');try{if((await fetch(identity+'/v1/health')).ok){healthy=true;break;}}catch{}await new Promise(r=>setTimeout(r,150));}
   assert.ok(healthy);

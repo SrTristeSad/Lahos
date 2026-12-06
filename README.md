@@ -21,3 +21,7 @@ O utilitário nativo `scripts/lahosctl.py` organiza instalação inicial, config
 O LahosCTL oferece atualização offline e rollback de código com esquema compatível. Não há rollback automático de dados nem atualização pela internet.
 
 Diagnóstico local e coleta periódica opcionais: `lahosctl.py diagnose` e `lahosctl.py monitor enable`. Sem nova porta pública; veja o guia LahosCTL.
+
+## Painel administrativo web
+
+Lahos Admin em React/TypeScript, servido pela Admin API local. Consulte `services/admin/README.md`. Denúncias e históricos usam dados reais da API; sem acesso público.

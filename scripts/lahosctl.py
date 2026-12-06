@@ -263,6 +263,8 @@ def build_release(source, destination):
         for s in SERVICES:
             cwd=stage/"services"/s
             run(["runuser","-u","lahos_build","--","env","HOME="+str(stage),"npm_config_cache="+str(cache),"npm","install","--no-audit","--no-fund"],cwd=cwd)
+            if s=="admin":
+                run(["runuser","-u","lahos_build","--","env","HOME="+str(stage),"npm_config_cache="+str(cache),"npm","run","build:web"],cwd=cwd)
             if s=="identity":
                 run(["runuser","-u","lahos_build","--","env","HOME="+str(stage),"npm_config_cache="+str(cache),"npm","run","build"],cwd=cwd)
         shutil.rmtree(cache)

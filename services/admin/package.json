@@ -9,11 +9,21 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/main.mjs",
     "bootstrap": "node --env-file-if-exists=.env src/bootstrap.mjs",
-    "test": "node --test test/integration.mjs"
+    "test": "node --test test/integration.mjs",
+    "build:web": "tsc --noEmit -p web/tsconfig.json && vite build web",
+    "dev:web": "vite --config web/vite.config.ts web"
   },
   "dependencies": {
     "express": "^5.1.0",
     "pg": "^8.13.0",
-    "argon2": "^0.44.0"
+    "argon2": "^0.44.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.4.0"
   }
 }

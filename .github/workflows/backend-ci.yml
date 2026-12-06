@@ -188,6 +188,8 @@ jobs:
         working-directory: services/admin
         env:
           ADMIN_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_admin_test
+      - run: npm run build:web
+        working-directory: services/admin
       - run: npm test
         working-directory: services/admin
         env:

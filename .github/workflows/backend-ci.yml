@@ -167,6 +167,10 @@ jobs:
         working-directory: services/media
         env:
           MEDIA_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_media_test
+      - run: psql "$MEDIA_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/005_quarantine.sql
+        working-directory: services/media
+        env:
+          MEDIA_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_media_test
       - run: npm test
         working-directory: services/media
         env:
@@ -251,6 +255,7 @@ jobs:
       - run: python -m py_compile scripts/lahosctl.py scripts/lahos_backup.py scripts/lahos_monitor.py
       - run: python scripts/test_lahosctl.py
       - run: python scripts/test_lahos_monitor.py
+      - run: python scripts/test_lahos_media_review.py
       - run: sudo apt-get update && sudo apt-get install -y postgresql-client-16
       - run: PATH=/usr/lib/postgresql/16/bin:$PATH python scripts/test_backup_postgres.py
         env:

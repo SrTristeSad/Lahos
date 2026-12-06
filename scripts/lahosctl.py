@@ -21,6 +21,8 @@ import urllib.request
 import json
 import lahos_backup as backup_tools
 import lahos_monitor as monitor_tools
+import lahos_media_review as media_review
+import getpass
 
 ROOT = Path("/opt/lahos")
 CONFIG = Path("/etc/lahos")
@@ -651,6 +653,26 @@ def monitor_action(action):
     elif action=="logs":
         run(["journalctl","-u","lahos-monitor.service","-n","20","--no-pager"])
 
+def media_review_action(args):
+    if RESTORE_MARKER.exists() or UPDATE_MARKER.exists():
+        raise Failure("Manutencao anterior incompleta.")
+    envs=load_config()
+    # Never race the worker, downloads, classification or a release change.
+    require_offline()
+    check_release_schema(envs)
+    if args.command=="media-review":
+        sql=media_review.review_sql(args.classification,args.limit)
+    elif args.command=="media-history":
+        sql=media_review.history_sql(args.asset)
+    else:
+        # The reason is supplied interactively, not stored in shell history.
+        reason=getpass.getpass("Justificativa da quarentena: ")
+        sql=media_review.quarantine_sql(args.asset,args.operation,reason,args.confirm)
+    raw=db_query("media",envs["media"],sql)
+    print(json.dumps(media_review.parse_result(raw),ensure_ascii=True,indent=2))
+    if args.command=="media-quarantine":
+        print("Quarentena registrada; arquivos preservados. Nenhuma liberacao automatica.")
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="command",required=True)
@@ -667,6 +689,9 @@ def main():
     rollback=sub.add_parser("rollback");rollback.add_argument("commit");rollback.add_argument("--confirm",required=True)
     verify=sub.add_parser("verify-backup");verify.add_argument("name")
     restore=sub.add_parser("restore");restore.add_argument("name");restore.add_argument("--confirm",required=True)
+    review=sub.add_parser("media-review");review.add_argument("--classification",choices=media_review.STATES,default="pending");review.add_argument("--limit",type=int,default=50)
+    history=sub.add_parser("media-history");history.add_argument("asset")
+    quarantine=sub.add_parser("media-quarantine");quarantine.add_argument("asset");quarantine.add_argument("--operation",required=True);quarantine.add_argument("--confirm",required=True)
     args=parser.parse_args()
     require_root()
     if args.command=="status":return status()
@@ -685,13 +710,14 @@ def main():
         elif args.command=="rollback":rollback_release(args.commit,args.confirm)
         elif args.command=="verify-backup":verify_backup(args.name)
         elif args.command=="restore":restore_all(args.name,args.confirm)
+        elif args.command in ("media-review","media-history","media-quarantine"):media_review_action(args)
         else:{"configure":configure,"databases":databases,"migrate":migrate,"units":units}[args.command]()
     return 0
 
 if __name__=="__main__":
     os.umask(0o077)
     try:sys.exit(main())
-    except (Failure,backup_tools.BackupError,subprocess.CalledProcessError,OSError) as exc:
+    except (Failure,media_review.ReviewError,backup_tools.BackupError,subprocess.CalledProcessError,OSError) as exc:
         # A failed postgres admin command can include password SQL in stderr;
         # never print captured subprocess output.
         print("Erro:",str(exc),file=sys.stderr)

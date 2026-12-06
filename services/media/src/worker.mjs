@@ -15,7 +15,7 @@ try{
  // Recover jobs interrupted before a terminal database update.
  await lock.query("UPDATE assets SET state='queued',updated_at=now() WHERE state='processing'");
  do{
-  const {rows}=await lock.query("UPDATE assets SET state='processing',updated_at=now() WHERE id=(SELECT id FROM assets WHERE state='queued' ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *");
+  const {rows}=await lock.query("UPDATE assets SET state='processing',updated_at=now() WHERE id=(SELECT id FROM assets WHERE state='queued' AND classification<>'blocked' ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *");
   const a=rows[0];
   if(a){
    let result;

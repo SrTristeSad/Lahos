@@ -1,4 +1,5 @@
 import {test,before,after} from 'node:test';
+import {Pool} from 'pg';
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -225,4 +226,33 @@ test('restricted media stays inaccessible to owners and ordinary publication rou
  await start(['src/main.mjs'],{...env,PORT:'4205',NODE_ENV:'production'},strict+'/health');
  assert.equal((await classify(id,'blocked',randomUUID(),'6'.repeat(64),strict)).status,404);
  const strictUpload=await fetch(strict+'/v1/media/assets',{method:'POST',headers:{...auth(a),'content-type':'application/octet-stream','x-media-kind':'photo'},body:Buffer.from([255,216,255])});assert.equal(strictUpload.status,403);
+});
+
+test('offline quarantine records immutable decision, prevents worker and file access',async()=>{
+ const db=new Pool({connectionString:process.env.MEDIA_DATABASE_URL});
+ try{
+  const a=await account(),img=await readFile(join(root,'fixture.png'));
+  const queuedResponse=await upload(a,'photo',img);assert.equal(queuedResponse.status,202);
+  const queued=(await queuedResponse.json()).id,operation=randomUUID(),reason='Synthetic quarantine fixture';
+  const action=(op,target,why)=>db.query('SELECT quarantine_asset($1,$2,$3) AS result',[op,target,why]);
+  const first=(await action(operation,queued,reason)).rows[0].result;
+  assert.equal(first.previousClassification,'pending');assert.equal(first.classification,'blocked');
+  assert.deepEqual((await action(operation,queued,reason)).rows[0].result,first);
+  await assert.rejects(action(operation,queued,'Conflicting fixture reason'),e=>e.code==='23505');
+  await assert.rejects(db.query("UPDATE assets SET classification='standard' WHERE id=$1",[queued]),e=>e.code==='23514');
+  await worker();const meta=await (await get(a,queued)).json();
+  assert.equal(meta.classification,'blocked');assert.equal(meta.state,'queued');
+  assert.equal((await get(a,queued,'/file')).status,404);
+  assert.deepEqual(await readFile(join(root,queued+'.source')),img);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM quarantine_events WHERE asset_id=$1',[queued])).rows[0].n,1);
+  const readyResponse=await upload(a,'photo',img);assert.equal(readyResponse.status,202);
+  const ready=(await readyResponse.json()).id;await worker();await approve(ready);
+  const file=await get(a,ready,'/file');assert.equal(file.status,200);await file.arrayBuffer();
+  const result=(await action(randomUUID(),ready,'Synthetic ready quarantine')).rows[0].result;
+  assert.equal(result.previousClassification,'standard');
+  assert.equal((await get(a,ready,'/file')).status,404);
+  assert.ok((await readFile(join(root,ready+'.jpg'))).length>0);
+  assert.equal((await classify(ready,'standard')).status,409);
+  assert.equal((await fetch(base+'/internal/v1/quarantine',{method:'POST'})).status,404);
+ }finally{await db.end();}
 });

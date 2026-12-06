@@ -115,7 +115,7 @@ class _ChannelPageState extends State<ChannelPage>{
       final available=[...choices,if(owner)'drafts'];
       final nextSection=available.contains(section)?section!:choices.first;
       final page=nextSection=='drafts'?await api.drafts(widget.id):await api.entries(widget.id,nextSection,cursor:more?cursor:null);
-      final rows=asList(page['items']);
+      final rows=asList(page['items']).where((x)=>nextSection=='drafts'||x['kind']=='text').toList();
       if(!mounted){return;}
       setState((){
         channel=current;section=nextSection;

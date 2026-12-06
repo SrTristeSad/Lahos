@@ -16,15 +16,15 @@ class ChannelsApi {
   }
   String _channel(String id)=>'/v1/channels/${_id(id)}';
   String _entry(String channel,String entry)=>'${_channel(channel)}/entries/${_id(entry)}';
-  String _text(String value,int max,{bool required=false}){
+  String _text(String value,int max,{bool nonEmpty=false}){
     final result=value.trim();
-    if(result.length>max||(required&&result.isEmpty)){throw const ApiError(400);}
+    if(result.length>max||(nonEmpty&&result.isEmpty)){throw const ApiError(400);}
     return result;
   }
   Future<Json> list({String? cursor})async=>asObject(await session.auth('GET','/v1/channels',profile:true,query:cursor==null?null:{'cursor':_id(cursor)}));
   Future<Json> create(String name,String kind)async{
     if(!sections.containsKey(kind)){throw const ApiError(400);}
-    return asObject(await session.auth('POST','/v1/channels',profile:true,body:{'name':_text(name,100,required:true),'kind':kind}));
+    return asObject(await session.auth('POST','/v1/channels',profile:true,body:{'name':_text(name,100,nonEmpty:true),'kind':kind}));
   }
   Future<Json> detail(String id)async=>asObject(await session.auth('GET',_channel(id),profile:true));
   Future<void> subscribe(String id,bool enabled)async{
@@ -37,7 +37,7 @@ class ChannelsApi {
   Future<Json> drafts(String id)async=>asObject(await session.auth('GET','${_channel(id)}/drafts',profile:true));
   Future<void> publishText(String id,String kind,String section,String title,String text)async{
     if(!((kind=='traditional'&&section=='timeline')||(kind=='video'&&section=='community'))){throw const ApiError(400);}
-    await session.auth('POST','${_channel(id)}/entries',profile:true,body:{'kind':'text','section':section,'title':_text(title,150),'text':_text(text,5000,required:true)});
+    await session.auth('POST','${_channel(id)}/entries',profile:true,body:{'kind':'text','section':section,'title':_text(title,150),'text':_text(text,5000,nonEmpty:true)});
   }
   Future<Json> entry(String channel,String entry)async=>asObject(await session.auth('GET',_entry(channel,entry),profile:true));
   Future<Json> comments(String channel,String entry,{String? cursor})async=>asObject(await session.auth('GET','${_entry(channel,entry)}/comments',profile:true,query:cursor==null?null:{'cursor':_id(cursor)}));
@@ -45,7 +45,7 @@ class ChannelsApi {
     await session.auth(enabled?'PUT':'DELETE','${_entry(channel,entry)}/like',profile:true);
   }
   Future<void> comment(String channel,String entry,String text)async{
-    await session.auth('POST','${_entry(channel,entry)}/comments',profile:true,body:{'text':_text(text,2000,required:true)});
+    await session.auth('POST','${_entry(channel,entry)}/comments',profile:true,body:{'text':_text(text,2000,nonEmpty:true)});
   }
   Future<void> removeEntry(String channel,String entry)async{
     await session.auth('DELETE',_entry(channel,entry),profile:true);

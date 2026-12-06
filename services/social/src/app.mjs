@@ -59,6 +59,26 @@ export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,all
   const {rows}=await pool.query('INSERT INTO posts(id,author_profile_id,author_subject,body) VALUES($1,$2,$3,$4) RETURNING *',[randomUUID(),a.profileId,a.subject,text]);
   res.status(201).json(dto(rows[0]));
  });
+ app.put('/v1/social/follows/:id',async(req,res)=>{
+  const a=await actor(req),target=id(req.params.id);
+  if(!a.isPublic||a.profileId===target)throw new ApiError(400,'Invalid follow');
+  await call(identity,'/internal/v1/public-target',identityKey,a.auth,{profileId:target});
+  if(await blocked(a,target))throw new ApiError(404,'Not found');
+  await pool.query('INSERT INTO follows(follower_profile_id,target_profile_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[a.profileId,target]);
+  res.sendStatus(204);
+ });
+ app.delete('/v1/social/follows/:id',async(req,res)=>{
+  const a=await actor(req);
+  if(!a.isPublic)throw new ApiError(403,'Public profile required');
+  await pool.query('DELETE FROM follows WHERE follower_profile_id=$1 AND target_profile_id=$2',[a.profileId,id(req.params.id)]);
+  res.sendStatus(204);
+ });
+ app.get('/v1/social/following-feed',async(req,res)=>{
+  const a=await actor(req),after=cursor(req);
+  if(!a.isPublic)throw new ApiError(403,'Public profile required');
+  const {rows}=await pool.query('SELECT p.* FROM posts p JOIN follows f ON f.target_profile_id=p.author_profile_id WHERE f.follower_profile_id=$1 AND p.deleted_at IS NULL AND ($2::uuid IS NULL OR (p.created_at,p.id)<(SELECT created_at,id FROM posts WHERE id=$2)) ORDER BY p.created_at DESC,p.id DESC LIMIT 20',[a.profileId,after]);
+  res.json(await page(a,rows));
+ });
  app.get('/v1/social/feed',async(req,res)=>{
   const a=await actor(req),after=cursor(req);
   const {rows}=await pool.query('SELECT * FROM posts WHERE deleted_at IS NULL AND ($1::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM posts WHERE id=$1)) ORDER BY created_at DESC,id DESC LIMIT 20',[after]);

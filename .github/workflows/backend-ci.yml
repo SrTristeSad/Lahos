@@ -62,10 +62,26 @@ jobs:
         working-directory: services/social
         env:
           SOCIAL_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_social_test
+      - run: psql "$SOCIAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_follows.sql
+        working-directory: services/social
+        env:
+          SOCIAL_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_social_test
       - run: npm test
         working-directory: services/social
         env:
           SOCIAL_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_social_test
+          TRUST_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_trust_test
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lahos_messenger_test'
+      - run: npm install
+        working-directory: services/messenger
+      - run: psql "$MESSENGER_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_initial.sql
+        working-directory: services/messenger
+        env:
+          MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
+      - run: npm test
+        working-directory: services/messenger
+        env:
+          MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
           TRUST_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_trust_test
   gateway-test:
     runs-on: ubuntu-latest

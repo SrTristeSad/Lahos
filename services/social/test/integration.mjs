@@ -40,6 +40,11 @@ test('feed, ownership, account-level likes, comments and blocks',async()=>{
  const post=await call(social,'POST','/v1/social/posts',{text:'Hello Lahos'},a.token);
  assert.equal(post.status,201);assert.deepEqual(Object.keys(post.data).sort(),['createdAt','id','profileId','text']);
  const p='/v1/social/posts/'+post.data.id;
+ assert.equal((await call(social,'PUT','/v1/social/follows/'+alt,null,a.token)).status,404);
+ assert.equal((await call(social,'PUT','/v1/social/follows/'+a.id,null,b.token)).status,204);
+ assert.equal((await call(social,'GET','/v1/social/following-feed',null,b.token)).data.items[0].id,post.data.id);
+ assert.equal((await call(social,'DELETE','/v1/social/follows/'+a.id,null,b.token)).status,204);
+ assert.equal((await call(social,'GET','/v1/social/following-feed',null,b.token)).data.items.length,0);
  assert.equal((await call(social,'GET','/v1/social/feed',null,b.token)).data.items[0].id,post.data.id);
  assert.equal((await call(social,'PUT',p+'/like',null,b.token,alt)).status,204);
  assert.equal((await call(social,'PUT',p+'/like',null,b.token)).status,204);

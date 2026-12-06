@@ -1,11 +1,12 @@
 import express from 'express';
+import {installClassification} from './classification.mjs';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {writeFile,unlink} from 'node:fs/promises';
 import {assetPath,formatOf,MAX_UPLOAD,UUID} from './storage.mjs';
 const hex=/^[0-9a-f]{64}$/;
 class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}
-const dto=r=>({id:r.id,kind:r.kind,state:r.state,width:r.width,height:r.height,durationSeconds:r.duration_seconds,outputBytes:r.output_bytes,createdAt:r.created_at});
-export function createMedia({pool,root,identityUrl,identityKey,allowUnverified=false,channelKey,allowChannelMedia=false,groupKey,allowGroupMedia=false}){
+const dto=r=>({id:r.id,kind:r.kind,state:r.state,classification:r.classification,width:r.width,height:r.height,durationSeconds:r.duration_seconds,outputBytes:r.output_bytes,createdAt:r.created_at});
+export function createMedia({pool,root,identityUrl,identityKey,allowUnverified=false,channelKey,allowChannelMedia=false,groupKey,allowGroupMedia=false,classificationKey,allowClassification=false}){
  const upstream=new URL(identityUrl);
  if(!['http:','https:'].includes(upstream.protocol)||upstream.username||upstream.password||upstream.pathname!=='/'||upstream.search||upstream.hash||!hex.test(identityKey??''))throw new Error('Invalid Identity configuration');
  const app=express();app.disable('x-powered-by');
@@ -63,7 +64,7 @@ export function createMedia({pool,root,identityUrl,identityKey,allowUnverified=f
  app.get('/v1/media/assets/:assetId',async(req,res)=>res.json(dto(await owned(req))));
  for(const type of ['file','thumbnail'])app.get('/v1/media/assets/:assetId/'+type,async(req,res,next)=>{
   const a=await owned(req);
-  if(a.state!=='ready'||(type==='thumbnail'&&a.kind==='photo'))throw new ApiError(404,'File unavailable');
+  if(a.state!=='ready'||a.classification!=='standard'||(type==='thumbnail'&&a.kind==='photo'))throw new ApiError(404,'File unavailable');
   const suffix=type==='thumbnail'?'thumb.jpg':a.kind==='photo'?'jpg':'mp4';
   res.type(suffix==='mp4'?'video/mp4':'image/jpeg');
   res.sendFile(assetPath(root,a.id,suffix),{acceptRanges:false,cacheControl:false,dotfiles:'deny'},err=>{if(err)next(err);});
@@ -78,19 +79,23 @@ export function createMedia({pool,root,identityUrl,identityKey,allowUnverified=f
  app.post('/internal/v1/'+scope+'-claims',claimAuth,express.json({limit:'4kb'}),async(req,res)=>{
   const a=await actor(req),body=req.body;
   if(!body||Object.keys(body).length!==3||!UUID.test(body.assetId??'')||!UUID.test(body.entryId??'')||!(scope==='group'?['photo','video']:['photo','video','short']).includes(body.kind))throw new ApiError(400,'Invalid claim');
-  const {rows}=await pool.query("SELECT * FROM assets WHERE id=$1 AND owner_subject=$2 AND owner_profile_id=$3 AND kind=$4 AND state='ready'",[body.assetId,a.subject,a.profileId,body.kind]);
-  if(!rows[0])throw new ApiError(404,'Asset unavailable');
-  const result=await pool.query('INSERT INTO channel_claims(asset_id,entry_id,claim_scope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING asset_id',[body.assetId,body.entryId,scope]);
-  if(!result.rowCount){
-   const prior=await pool.query('SELECT 1 FROM channel_claims WHERE asset_id=$1 AND entry_id=$2 AND claim_scope=$3',[body.assetId,body.entryId,scope]);
-   if(!prior.rowCount)throw new ApiError(409,'Asset or entry already claimed');
-  }
-  res.json(dto(rows[0]));
+  const c=await pool.connect();
+  try{
+   await c.query('BEGIN');
+   const {rows}=await c.query("SELECT * FROM assets WHERE id=$1 AND owner_subject=$2 AND owner_profile_id=$3 AND kind=$4 AND state='ready' AND classification='standard' FOR UPDATE",[body.assetId,a.subject,a.profileId,body.kind]);
+   if(!rows[0])throw new ApiError(404,'Asset unavailable');
+   const result=await c.query('INSERT INTO channel_claims(asset_id,entry_id,claim_scope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING asset_id',[body.assetId,body.entryId,scope]);
+   if(!result.rowCount){
+    const prior=await c.query('SELECT 1 FROM channel_claims WHERE asset_id=$1 AND entry_id=$2 AND claim_scope=$3',[body.assetId,body.entryId,scope]);
+    if(!prior.rowCount)throw new ApiError(409,'Asset or entry already claimed');
+   }
+   await c.query('COMMIT');res.json(dto(rows[0]));
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  });
  for(const type of ['file','thumbnail'])app.get('/internal/v1/'+scope+'-claims/:entryId/:assetId/'+type,claimAuth,async(req,res,next)=>{
   const {entryId,assetId}=req.params;
   if(!UUID.test(entryId)||!UUID.test(assetId))throw new ApiError(400,'Invalid claim');
-  const {rows}=await pool.query("SELECT a.* FROM assets a JOIN channel_claims c ON c.asset_id=a.id WHERE c.entry_id=$1 AND a.id=$2 AND a.state='ready' AND c.claim_scope=$3",[entryId,assetId,scope]);
+  const {rows}=await pool.query("SELECT a.* FROM assets a JOIN channel_claims c ON c.asset_id=a.id WHERE c.entry_id=$1 AND a.id=$2 AND a.state='ready' AND a.classification='standard' AND c.claim_scope=$3",[entryId,assetId,scope]);
   const a=rows[0];
   if(!a||(type==='thumbnail'&&a.kind==='photo'))throw new ApiError(404,'File unavailable');
   const suffix=type==='thumbnail'?'thumb.jpg':a.kind==='photo'?'jpg':'mp4';
@@ -99,6 +104,7 @@ export function createMedia({pool,root,identityUrl,identityKey,allowUnverified=f
  });
 
  }
+ installClassification(app,{pool,key:classificationKey,enabled:allowClassification,ApiError});
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{if(res.headersSent)return next(err);if(err instanceof ApiError)return res.status(err.status).json({message:err.message});if(err.type==='entity.too.large')return res.status(413).json({message:'Upload too large'});if(err.status===404)return res.status(404).json({message:'File unavailable'});if(err.status===400||err.status===415)return res.status(err.status).json({message:'Invalid upload'});res.status(503).json({message:'Media unavailable'});});
  return app;

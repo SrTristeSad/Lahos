@@ -18,7 +18,7 @@ async function start(args,extra,health){
 }
 before(async()=>{
  root=await mkdtemp(join(tmpdir(),'lahos-media-'));
- env={...process.env,DATABASE_URL:process.env.MEDIA_DATABASE_URL,MEDIA_ROOT:root,PORT:'4198',HOST:'127.0.0.1',IDENTITY_URL:identity,IDENTITY_MEDIA_KEY:'f'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true',ALLOW_CHANNEL_MEDIA_DEV:'true',CHANNELS_MEDIA_KEY:'9'.repeat(64),MESSENGER_MEDIA_KEY:'8'.repeat(64),ALLOW_GROUP_MEDIA_DEV:'true'};
+ env={...process.env,DATABASE_URL:process.env.MEDIA_DATABASE_URL,MEDIA_ROOT:root,PORT:'4198',HOST:'127.0.0.1',IDENTITY_URL:identity,IDENTITY_MEDIA_KEY:'f'.repeat(64),NODE_ENV:'test',ALLOW_CLASSIFICATION_DEV:'true',CLASSIFICATION_DEV_KEY:'6'.repeat(64),ALLOW_UNVERIFIED_DEV:'true',ALLOW_CHANNEL_MEDIA_DEV:'true',CHANNELS_MEDIA_KEY:'9'.repeat(64),MESSENGER_MEDIA_KEY:'8'.repeat(64),ALLOW_GROUP_MEDIA_DEV:'true'};
  await start(['../identity/dist/main.js'],{PORT:'4193',HOST:'127.0.0.1',SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MEDIA:'f'.repeat(64),SERVICE_KEY_TRUST:'a'.repeat(64),SERVICE_KEY_CHANNELS:'e'.repeat(64),SERVICE_KEY_MESSENGER:'d'.repeat(64)},identity+'/v1/health');
  await start(['src/main.mjs'],env,media+'/health');
  await start(['../trust/src/main.mjs'],{PORT:'4194',HOST:'127.0.0.1',DATABASE_URL:process.env.TRUST_DATABASE_URL,IDENTITY_URL:identity,IDENTITY_TRUST_KEY:'a'.repeat(64),CALLER_KEY_CHANNELS:'c'.repeat(64),CALLER_KEY_MESSENGER:'7'.repeat(64)},trust+'/health');
@@ -43,6 +43,8 @@ const auth=u=>({authorization:'Bearer '+u.token,'x-profile-id':u.id});
 const upload=(u,kind,body)=>fetch(base+'/v1/media/assets',{method:'POST',headers:{...auth(u),'content-type':'application/octet-stream','x-media-kind':kind},body});
 const get=(u,id,suffix='')=>fetch(base+'/v1/media/assets/'+id+suffix,{headers:auth(u)});
 const worker=()=>run(process.execPath,['src/worker.mjs','--once'],{env,timeout:200000});
+const classify=(assetId,decision='standard',eventId=randomUUID(),key='6'.repeat(64),url=media)=>fetch(url+'/internal/v1/classification/decision',{method:'POST',headers:{'content-type':'application/json','x-service-key':key},body:JSON.stringify({eventId,assetId,decision,reason:'Synthetic fixture decision'})});
+async function approve(assetId){const response=await classify(assetId);assert.equal(response.status,200);await response.json();}
 test('private image, video and short processing through Gateway',async()=>{
  const a=await account(),b=await account();
  const image=join(root,'fixture.png'),video=join(root,'fixture.mp4'),landscape=join(root,'landscape.mp4');
@@ -53,10 +55,15 @@ test('private image, video and short processing through Gateway',async()=>{
  const response=await upload(a,'photo',img);assert.equal(response.status,202);const asset=await response.json();assert.equal(asset.state,'queued');
  assert.equal((await get(b,asset.id)).status,404);assert.equal((await get(a,asset.id,'/file')).status,404);
  await worker();
- const ready=await (await get(a,asset.id)).json();assert.equal(ready.state,'ready');assert.ok(ready.width>0);
+ const ready=await (await get(a,asset.id)).json();assert.equal(ready.state,'ready');assert.equal(ready.classification,'pending');assert.ok(ready.width>0);
+ assert.equal((await get(a,asset.id,'/file')).status,404);
+ assert.equal((await classify(asset.id,'standard',randomUUID(),'0'.repeat(64))).status,401);
+ assert.equal((await classify(asset.id,'standard',randomUUID(),'6'.repeat(64),base)).status,404);
+ await approve(asset.id);
  const file=await get(a,asset.id,'/file');assert.equal(file.status,200);assert.match(file.headers.get('content-type'),/image\/jpeg/);assert.ok((await file.arrayBuffer()).byteLength>0);
  const v=await upload(a,'short',await readFile(video));assert.equal(v.status,202);const short=await v.json();await worker();
  const sv=await (await get(a,short.id)).json();assert.equal(sv.state,'ready');assert.ok(sv.height>sv.width);
+ assert.equal((await get(a,short.id,'/thumbnail')).status,404);await approve(short.id);
  const thumb=await get(a,short.id,'/thumbnail');assert.equal(thumb.status,200);await thumb.arrayBuffer();
  const bad=await upload(a,'short',await readFile(landscape));assert.equal(bad.status,202);const badId=(await bad.json()).id;await worker();
  assert.equal((await (await get(a,badId)).json()).state,'failed');
@@ -76,6 +83,8 @@ test('channel media publish, Range, private asset, bans and deletion',async()=>{
  const q=p+'/entries/'+(await draft.json()).id;
  assert.equal((await call(a,'PUT',q+'/publish-media',{assetId:asset.id})).status,404);
  await worker();
+ assert.equal((await call(a,'PUT',q+'/publish-media',{assetId:asset.id})).status,404);
+ await approve(asset.id);
  assert.equal((await call(b,'PUT',q+'/publish-media',{assetId:asset.id})).status,403);
  assert.equal((await call(b,'GET',q+'/media/file')).status,404);
  const published=await call(a,'PUT',q+'/publish-media',{assetId:asset.id});assert.equal(published.status,200);assert.equal((await published.json()).hasMedia,true);
@@ -87,6 +96,13 @@ test('channel media publish, Range, private asset, bans and deletion',async()=>{
  assert.equal((await call(a,'POST',p+'/bans/add',{commentId})).status,204);
  assert.equal((await call(b,'GET',q+'/media/file')).status,404);
  assert.equal((await call(a,'POST',p+'/bans/remove',{commentId})).status,204);
+ const event=randomUUID();assert.equal((await classify(asset.id,'blocked',event)).status,200);
+ assert.equal((await classify(asset.id,'blocked',event)).status,200);
+ assert.equal((await classify(asset.id,'standard',event)).status,409);
+ assert.equal((await call(b,'GET',q+'/media/file')).status,404);
+ assert.equal((await call(b,'GET',q+'/media/thumbnail')).status,404);
+ assert.equal((await get(a,asset.id,'/file')).status,404);
+ assert.equal((await classify(asset.id,'standard')).status,409);
  assert.equal((await call(a,'DELETE',q)).status,204);
  assert.equal((await call(b,'GET',q+'/media/file')).status,404);
  assert.equal((await fetch(base+'/internal/v1/channel-claims/'+q.split('/').at(-1)+'/'+asset.id+'/file')).status,404);
@@ -102,7 +118,7 @@ test('group gallery uses original message and respects approval and ban',async()
  assert.equal((await call(viewer,'POST','/join')).status,204);
  assert.equal((await call(a,'PUT','/settings',{presentationRequired:false,moderationMode:'media_review'})).status,204);
  assert.equal((await call(b,'POST','/messages',{text:'Plain text'})).status,201);
- const up=await upload(b,'photo',await readFile(join(root,'fixture.png')));assert.equal(up.status,202);const asset=await up.json();await worker();
+ const up=await upload(b,'photo',await readFile(join(root,'fixture.png')));assert.equal(up.status,202);const asset=await up.json();await worker();await approve(asset.id);
  const body={messageId:randomUUID(),assetId:asset.id,kind:'photo',text:''};
  assert.equal((await call(a,'POST','/media-messages',body)).status,404);
  const created=await call(b,'POST','/media-messages',body);assert.equal(created.status,201);const msg=await created.json();
@@ -142,7 +158,7 @@ test('independent Shorts feed reuses entries, filters subscriptions and respects
  }
  async function publish(u,path,entryId){
   const response=await upload(u,'short',await readFile(join(root,'fixture.mp4')));
-  assert.equal(response.status,202);const {id:assetId}=await response.json();await worker();
+  assert.equal(response.status,202);const {id:assetId}=await response.json();await worker();await approve(assetId);
   assert.equal((await call(u,'PUT',path+'/entries/'+entryId+'/publish-media',{assetId})).status,200);
  }
  const p=await channel(creator,'Shorts creator A'),q=await channel(other,'Shorts creator B');
@@ -178,4 +194,26 @@ test('independent Shorts feed reuses entries, filters subscriptions and respects
  assert.ok(!(await feed('for-you')).items.some(x=>x.id===hidden));
  assert.equal((await call(viewer,'GET','/v1/shorts/feed?mode=unknown')).status,400);
  assert.equal((await fetch(base+'/v1/shorts/feed')).status,401);
+});
+
+
+test('restricted media stays inaccessible to owners and ordinary publication routes',async()=>{
+ const a=await account(),response=await upload(a,'photo',await readFile(join(root,'fixture.png')));
+ assert.equal(response.status,202);const {id}=await response.json();await worker();
+ assert.equal((await classify(id,'restricted')).status,200);
+ assert.equal((await (await get(a,id)).json()).classification,'restricted');
+ assert.equal((await get(a,id,'/file')).status,404);
+ assert.equal((await classify(id,'standard')).status,409);
+ const call=(method,path,body)=>fetch(base+path,{method,headers:{...auth(a),...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+ const channel=await call('POST','/v1/channels',{name:'Synthetic classification',kind:'traditional'});assert.equal(channel.status,201);
+ const p='/v1/channels/'+(await channel.json()).id;
+ const draft=await call('POST',p+'/entries',{kind:'photo',section:'timeline',title:'Synthetic',text:''});assert.equal(draft.status,201);
+ const q=p+'/entries/'+(await draft.json()).id;
+ assert.equal((await call('PUT',q+'/publish-media',{assetId:id})).status,404);
+ assert.equal((await call('GET',q+'/media/file')).status,404);
+ const group=await call('POST','/v1/messenger/groups',{name:'Synthetic classification'});assert.equal(group.status,201);
+ assert.equal((await call('POST','/v1/messenger/groups/'+(await group.json()).id+'/media-messages',{messageId:randomUUID(),assetId:id,kind:'photo',text:''})).status,404);
+ const strict='http://127.0.0.1:4205';
+ await start(['src/main.mjs'],{...env,PORT:'4205',NODE_ENV:'production'},strict+'/health');
+ assert.equal((await classify(id,'blocked',randomUUID(),'6'.repeat(64),strict)).status,404);
 });

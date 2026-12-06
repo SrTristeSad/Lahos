@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data' as typed;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -9,6 +10,19 @@ import 'package:lahos_app/main.dart';
 
 http.Response reply(Object body,[int status=200])=>http.Response(jsonEncode(body),status,headers:{'content-type':'application/json'});
 String token(String value)=>List.filled(64,value).join();
+// Widget tests deliberately isolate HTTP streaming from frame scheduling.
+// The real Gateway transport is exercised separately with MockClient.
+class HealthGateway extends Gateway {
+  final bool healthy;
+  final calls=<Json>[];
+  HealthGateway({required this.healthy}):super(Uri.parse('https://example.invalid'),client:MockClient((_)async=>throw StateError('Unexpected network')));
+  @override
+  Future<dynamic> call(String method,String path,{String? token,String? profile,Json? body,Map<String,String>? query,typed.Uint8List? binary,String? mediaKind}) async {
+    calls.add({'method':method,'path':path,'token':token,'profile':profile,'body':body});
+    if(path!='/v1/health'||!healthy){throw const ApiError(503);}
+    return {'status':'ok'};
+  }
+}
 void main(){
   test('unverified account never enters social app',()async{
     final paths=<String>[];
@@ -44,19 +58,31 @@ void main(){
     await tester.pumpWidget(LahosApp(session:s));
     expect(find.text('Entrar'),findsWidgets);expect(find.text('Shorts'),findsNothing);
   });
-  testWidgets('connection check does not send authentication data',(tester)async{
+  test('health transport sends no authorization or profile header',()async{
     final requests=<http.Request>[];
-    final s=Session(Gateway(Uri.parse('https://example.invalid'),client:MockClient((r)async{
+    final api=Gateway(Uri.parse('https://example.invalid'),client:MockClient((r)async{
       requests.add(r);return reply({'status':'ok'});
-    })));
-    await tester.pumpWidget(LahosApp(session:s));
-    await tester.ensureVisible(find.text('Testar conexão'));
-    await tester.tap(find.text('Testar conexão'));
-    await tester.pumpAndSettle();
-    expect(requests.single.url.path,'/v1/health');
-    expect(requests.single.headers.containsKey('authorization'),isFalse);
-    expect(find.textContaining('Gateway e Identity responderam'),findsOneWidget);
-    expect(find.text('Shorts'),findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
+    }));
+    try{
+      expect(await api.call('GET','/v1/health'),{'status':'ok'});
+      expect(requests.single.url.path,'/v1/health');
+      expect(requests.single.headers.containsKey('authorization'),isFalse);
+      expect(requests.single.headers.containsKey('x-profile-id'),isFalse);
+      expect(requests.single.body,isEmpty);
+    }finally{api.close();}
   });
+  for(final healthy in [true,false]){
+    testWidgets('connection feedback healthy=$healthy',(tester)async{
+      final api=HealthGateway(healthy:healthy);
+      final s=Session(api);
+      await tester.pumpWidget(LahosApp(session:s));
+      await tester.ensureVisible(find.text('Testar conexão'));
+      await tester.tap(find.text('Testar conexão'));
+      await tester.pumpAndSettle();
+      expect(api.calls.single,{'method':'GET','path':'/v1/health','token':null,'profile':null,'body':null});
+      expect(find.textContaining(healthy?'Gateway e Identity responderam':'Não foi possível alcançar o serviço de identidade'),findsOneWidget);
+      expect(find.text('Shorts'),findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 }

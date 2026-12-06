@@ -85,3 +85,7 @@ Ao terminar, remova o redirecionamento com adb reverse --remove tcp:4100 e encer
 6. Confirmar ausência de distribuição de mídia, notificações sensíveis e vazamento de dados entre perfis.
 
 Nenhuma aprovação real de maioridade é feita por esse roteiro. Não existe validação de desempenho ou de hardware físico neste commit. O nome e tema são provisórios.
+
+### Testes de navegação automatizados
+
+Os testes de widgets exercitam a interface em viewport de 390 × 844, com respostas sintéticas locais sem rede: Feed, Canais, Shorts indisponível, Chat, Perfil, troca de identidade, notificações e mídia desabilitada, além da retirada da área social após perda de autorização de maioridade. O diagnóstico de conexão tem testes separados de transporte HTTP (sem credenciais) e feedback visual (sucesso e indisponibilidade), para evitar depender do agendamento de streams na simulação de frames. São testes de interface, não execução em Android nem integração ponta a ponta com um servidor real. A compilação continua condicionada à aprovação de todos os testes.

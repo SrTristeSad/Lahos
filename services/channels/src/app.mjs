@@ -118,7 +118,7 @@ export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,a
   if(typeof section!=='string'||!Object.hasOwn(layout[c.kind],section)||!layout[c.kind][section].includes(kind))throw new ApiError(400,'Content incompatible with channel');
   const title=text(req.body.title,150),body=text(req.body.text,5000,kind==='text'?1:0);
   if(kind!=='text'&&!title)throw new ApiError(400,'Title required');
-  const {rows}=await pool.query('INSERT INTO entries(id,channel_id,kind,section,title,body,state,published_at) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $7='published' THEN now() ELSE NULL END) RETURNING *',[randomUUID(),c.id,kind,section,title,body,kind==='text'?'published':'draft']);
+  const {rows}=await pool.query("INSERT INTO entries(id,channel_id,kind,section,title,body,state,published_at) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $7='published' THEN now() ELSE NULL END) RETURNING *",[randomUUID(),c.id,kind,section,title,body,kind==='text'?'published':'draft']);
   res.status(201).json(entryDto(rows[0]));
  });
  app.get(base+'/:channelId/entries',async(req,res)=>{

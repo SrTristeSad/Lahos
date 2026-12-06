@@ -149,8 +149,16 @@ jobs:
         with:
           node-version: '22'
       - run: npm test
+  syntax-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: find services -type f -name '*.mjs' -print0 | xargs -0 -r -n 1 node --check
   scripts-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: bash -n scripts/backup-identity.sh scripts/restore-identity.sh
+      - run: bash -n scripts/backup-identity.sh && bash -n scripts/restore-identity.sh

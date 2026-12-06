@@ -10,6 +10,7 @@ import lahos_backup as backup
 @unittest.skipUnless(os.getenv("LAHOS_BACKUP_CI")=="1","Requires disposable CI PostgreSQL")
 class PostgresBackupTest(unittest.TestCase):
     def test_custom_dump_restore(self):
+        backup.check_client_versions(16)
         env=backup.pg_env(os.environ["PGPASSWORD"])
         user=os.environ["PGUSER"]
         prefix="lahos_backup_test_"+secrets.token_hex(6)

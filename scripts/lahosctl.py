@@ -399,6 +399,7 @@ def backup_all():
     require_offline()
     check_release_schema(envs)
     major=postgres_major()
+    backup_tools.check_client_versions(major)
     now=backup_tools.timestamp()
     name="lahos-"+now+"-"+secrets.token_hex(4)
     final=BACKUPS/name
@@ -430,6 +431,7 @@ def backup_all():
 def verify_backup(name):
     path=private_backup(name)
     manifest=backup_tools.verify(path,SERVICES,DATABASES)
+    backup_tools.check_client_versions(manifest["postgresMajor"])
     for s in DATABASES:
         run(["pg_restore","--list",path/"databases"/(s+".dump")],capture_output=True)
     print("Integridade verificada. Release: "+manifest["release"])
@@ -457,6 +459,7 @@ def restore_all(name,confirm):
     path=private_backup(name)
     manifest=backup_tools.verify(path,SERVICES,DATABASES,release_commit())
     if postgres_major()!=manifest["postgresMajor"]:raise Failure("Versao major do PostgreSQL divergente.")
+    backup_tools.check_client_versions(manifest["postgresMajor"])
     require_offline()
     if RESTORE_MARKER.exists():raise Failure("Restauracao anterior incompleta; inspecione o destino manualmente.")
     if MEDIA.is_symlink() or (MEDIA.exists() and (not MEDIA.is_dir() or any(MEDIA.iterdir()))):

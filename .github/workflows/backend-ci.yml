@@ -247,7 +247,8 @@ jobs:
           python-version: '3.12'
       - run: python -m py_compile scripts/lahosctl.py scripts/lahos_backup.py
       - run: python scripts/test_lahosctl.py
-      - run: python scripts/test_backup_postgres.py
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client-16
+      - run: PATH=/usr/lib/postgresql/16/bin:$PATH python scripts/test_backup_postgres.py
         env:
           LAHOS_BACKUP_CI: '1'
           PGUSER: lahos_backup_ci

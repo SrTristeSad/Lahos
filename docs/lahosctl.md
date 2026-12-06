@@ -27,7 +27,7 @@ Esta versão é instalação inicial, não atualização in-place: recusa /opt/l
 
 ## Backup e restauração offline
 
-Requer pg_dump e pg_restore compatíveis com o PostgreSQL local. Instalações criadas pelo instalador atualizado registram o commit em /opt/lahos/.release-commit. Instalações anteriores sem esse arquivo não são aceitas automaticamente; não invente um identificador de versão. Somente os arquivos rastreados do release são instalados, mas as dependências npm ainda não são totalmente reproduzíveis.
+Requer pg_dump e pg_restore da mesma versão principal do PostgreSQL local; o utilitário valida essa correspondência antes de backup/restauração. Instalações criadas pelo instalador atualizado registram o commit em /opt/lahos/.release-commit. Instalações anteriores sem esse arquivo não são aceitas automaticamente; não invente um identificador de versão. Somente os arquivos rastreados do release são instalados, mas as dependências npm ainda não são totalmente reproduzíveis.
 
 Pare todos os serviços e qualquer worker/cliente manual. Garanta que nenhum serviço seja iniciado externamente durante o backup ou a restauração. Não há bloqueio distribuído contra processos externos. PostgreSQL permanece ligado.
 

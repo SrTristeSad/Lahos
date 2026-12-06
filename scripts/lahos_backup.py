@@ -93,11 +93,11 @@ def copy_media(source, destination):
             (target/name).chmod(0o600)
 
 def dump_args(service, destination):
-    return ["pg_dump","--format=custom","--no-owner","--no-acl","--file",str(destination),
+    return [shutil.which("pg_dump") or "pg_dump","--format=custom","--no-owner","--no-acl","--file",str(destination),
             "-h","127.0.0.1","-p","5432","-U","lahos_"+service,"-d","lahos_"+service]
 
 def restore_args(service, source):
-    return ["pg_restore","--single-transaction","--exit-on-error","--no-owner","--no-acl",
+    return [shutil.which("pg_restore") or "pg_restore","--single-transaction","--exit-on-error","--no-owner","--no-acl",
             "-h","127.0.0.1","-p","5432","-U","lahos_"+service,"-d","lahos_"+service,str(source)]
 
 def pg_env(password):
@@ -105,3 +105,10 @@ def pg_env(password):
 
 def timestamp():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+def check_client_versions(major):
+    for name in ("pg_dump","pg_restore"):
+        result=subprocess.run([name,"--version"],capture_output=True,text=True,check=True)
+        match=re.search(r"PostgreSQL\)\s+(\d+)(?:\.\d+)?",result.stdout)
+        if not match or int(match.group(1))!=major:
+            raise BackupError("Cliente "+name+" deve ter a mesma versao principal do servidor: "+str(major))

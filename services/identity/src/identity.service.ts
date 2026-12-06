@@ -1,0 +1,95 @@
+import { Injectable, OnModuleDestroy, UnauthorizedException, ConflictException, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Pool, PoolClient } from 'pg';
+import { randomUUID, randomBytes, createHash } from 'node:crypto';
+import * as argon2 from 'argon2';
+@Injectable()
+export class Database implements OnModuleDestroy {
+ readonly pool:Pool;
+ constructor(){
+  if(!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
+  this.pool=new Pool({connectionString:process.env.DATABASE_URL,max:5});
+ }
+ async tx<T>(fn:(c:PoolClient)=>Promise<T>):Promise<T>{
+  const c=await this.pool.connect();
+  try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result;}
+  catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+ }
+ async onModuleDestroy(){await this.pool.end();}
+}
+const digest=(token:string)=>createHash('sha256').update(token).digest('hex');
+@Injectable()
+export class IdentityService {
+ constructor(private readonly db:Database){}
+ async health(){await this.db.pool.query('SELECT 1');return {status:'ok',service:'identity'};}
+ private token(auth?:string){
+  const match=auth?.match(/^Bearer ([a-f0-9]{64})$/);
+  if(!match) throw new UnauthorizedException();
+  return digest(match[1]);
+ }
+ private async account(auth?:string):Promise<string>{
+  const {rows}=await this.db.pool.query('SELECT account_id FROM sessions WHERE token_hash=$1 AND expires_at>now()',[this.token(auth)]);
+  if(!rows[0]) throw new UnauthorizedException();
+  return rows[0].account_id;
+ }
+ async register(email:string,password:string,name:string){
+  if(!name.trim()) throw new BadRequestException('Name required');
+  const hash=await argon2.hash(password,{type:argon2.argon2id});
+  const id=randomUUID(),profile=randomUUID();
+  try{
+   await this.db.tx(async c=>{
+    await c.query('INSERT INTO accounts(id,email,password_hash) VALUES($1,$2,$3)',[id,email.trim().toLowerCase(),hash]);
+    await c.query('INSERT INTO profiles(id,account_id,slot,display_name) VALUES($1,$2,0,$3)',[profile,id,name.trim()]);
+    await c.query('INSERT INTO preferences VALUES($1,$2)',[id,profile]);
+   });
+  }catch(e){if((e as {code?:string}).code==='23505') throw new ConflictException('Registration unavailable');throw e;}
+  return {profileId:profile,ageVerified:false};
+ }
+ async login(email:string,password:string){
+  const {rows}=await this.db.pool.query('SELECT id,password_hash,age_verified_at FROM accounts WHERE email=$1',[email.trim().toLowerCase()]);
+  const user=rows[0];
+  if(!user || !(await argon2.verify(user.password_hash,password))) throw new UnauthorizedException('Invalid credentials');
+  const token=randomBytes(32).toString('hex');
+  await this.db.pool.query("INSERT INTO sessions VALUES($1,$2,now()+interval '24 hours')",[digest(token),user.id]);
+  return {accessToken:token,expiresIn:86400,ageVerified:!!user.age_verified_at};
+ }
+ async logout(auth?:string){await this.db.pool.query('DELETE FROM sessions WHERE token_hash=$1',[this.token(auth)]);}
+ async profiles(auth?:string){
+  const account=await this.account(auth);
+  const {rows}=await this.db.pool.query('SELECT p.id,p.slot,p.display_name,p.bio,(p.id=pr.interaction_profile_id) AS interaction_default FROM profiles p JOIN preferences pr ON pr.account_id=p.account_id WHERE p.account_id=$1 AND p.deleted_at IS NULL ORDER BY p.slot',[account]);
+  return rows;
+ }
+ async createProfile(auth:string|undefined,name:string){
+  const account=await this.account(auth);
+  if(!name.trim()) throw new BadRequestException('Name required');
+  return this.db.tx(async c=>{
+   await c.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE',[account]);
+   const {rows}=await c.query('SELECT slot FROM profiles WHERE account_id=$1 AND deleted_at IS NULL',[account]);
+   const slot=[1,2].find(s=>!rows.some(r=>r.slot===s));
+   if(slot===undefined) throw new ConflictException('Two alternate profiles already active');
+   const id=randomUUID();
+   await c.query('INSERT INTO profiles(id,account_id,slot,display_name) VALUES($1,$2,$3,$4)',[id,account,slot,name.trim()]);
+   return {id,displayName:name.trim(),slot};
+  });
+ }
+ async removeProfile(auth:string|undefined,id:string){
+  const account=await this.account(auth);
+  await this.db.tx(async c=>{
+   await c.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE',[account]);
+   const {rows}=await c.query('SELECT slot FROM profiles WHERE id=$1 AND account_id=$2 AND deleted_at IS NULL',[id,account]);
+   if(!rows[0]) throw new NotFoundException();
+   if(rows[0].slot===0) throw new BadRequestException('Public profile cannot be deleted separately');
+   await c.query('UPDATE preferences SET interaction_profile_id=(SELECT id FROM profiles WHERE account_id=$1 AND slot=0 AND deleted_at IS NULL) WHERE account_id=$1 AND interaction_profile_id=$2',[account,id]);
+   await c.query("UPDATE profiles SET deleted_at=now(),display_name='',bio='' WHERE id=$1",[id]);
+  });
+ }
+ async preference(auth:string|undefined,id:string){
+  const account=await this.account(auth);
+  return this.db.tx(async c=>{
+   await c.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE',[account]);
+   const {rowCount}=await c.query('SELECT id FROM profiles WHERE id=$1 AND account_id=$2 AND deleted_at IS NULL',[id,account]);
+   if(!rowCount) throw new NotFoundException();
+   await c.query('UPDATE preferences SET interaction_profile_id=$1 WHERE account_id=$2',[id,account]);
+   return {profileId:id};
+  });
+ }
+}

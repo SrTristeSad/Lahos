@@ -1,0 +1,50 @@
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+
+const routes = [
+ ['GET', /^\/v1\/health$/],
+ ['POST', /^\/v1\/auth\/(register|login|logout)$/],
+ ['GET', /^\/v1\/profiles$/],
+ ['POST', /^\/v1\/profiles$/],
+ ['DELETE', /^\/v1\/profiles\/[0-9a-f-]{36}$/i],
+ ['PUT', /^\/v1\/preferences\/interaction-profile$/]
+];
+const MAX_BODY = 65536;
+const json = (res,status,body) => {
+ res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
+ res.end(JSON.stringify(body));
+};
+export function createGateway({identityUrl='http://127.0.0.1:4101',timeoutMs=10000}={}) {
+ const upstream = new URL(identityUrl);
+ if(!['http:','https:'].includes(upstream.protocol) || upstream.username || upstream.password || upstream.pathname !== '/' || upstream.search || upstream.hash) throw new Error('Invalid IDENTITY_URL');
+ return http.createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
+  const requestId=randomUUID();
+  res.setHeader('x-request-id',requestId);
+  res.setHeader('x-content-type-options','nosniff');
+  res.setHeader('cache-control','no-store');
+  if(req.url==='/health' && req.method==='GET') return json(res,200,{status:'ok',service:'gateway'});
+  if(!routes.some(([method,path])=>method===req.method && path.test(req.url??''))) return json(res,404,{message:'Route not found'});
+  try {
+   const chunks=[];let size=0;
+   for await(const chunk of req){
+    size+=chunk.length;
+    if(size>MAX_BODY){json(res,413,{message:'Request too large'});return;}
+    chunks.push(chunk);
+   }
+   const headers={'x-request-id':requestId};
+   for(const key of ['authorization','content-type']) if(typeof req.headers[key]==='string') headers[key]=req.headers[key];
+   const body=Buffer.concat(chunks);
+   if(body.length && !['POST','PUT'].includes(req.method)) return json(res,400,{message:'Unexpected request body'});
+   const response=await fetch(new URL(req.url,upstream),{method:req.method,headers,body:body.length?body:undefined,redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});
+   if(response.status>=300 && response.status<400) return json(res,502,{message:'Unexpected upstream redirect'});
+   if(response.status===204){res.writeHead(204);return res.end();}
+   if(response.status>=500) return json(res,502,{message:'Identity service unavailable'});
+   const data=await response.arrayBuffer();
+   res.writeHead(response.status,{'content-type':response.headers.get('content-type')??'application/json'});
+   res.end(Buffer.from(data));
+  } catch {
+   if(!res.headersSent) json(res,503,{message:'Identity service unavailable'});
+   else res.end();
+  }
+ });
+}

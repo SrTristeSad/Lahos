@@ -1,0 +1,23 @@
+[Unit]
+Description=Lahos Identity Service
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lahos
+Group=lahos
+WorkingDirectory=/opt/lahos/services/identity
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/lahos/identity.env
+ExecStart=/usr/bin/node dist/main.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -25,3 +25,7 @@ Diagnóstico local e coleta periódica opcionais: `lahosctl.py diagnose` e `laho
 ## Painel administrativo web
 
 Lahos Admin em React/TypeScript, servido pela Admin API local. Consulte `services/admin/README.md`. Denúncias e históricos usam dados reais da API; sem acesso público.
+
+## Aplicativo social
+
+Primeira versão Flutter/Dart em `apps/lahos_app/`. Consulte [o guia Android](apps/lahos_app/README.md). Edição comum, acesso social condicionado à maioridade confirmada pelo servidor; sem distribuição de mídia ou modo restrito.

@@ -1,0 +1,26 @@
+# Lahos App — edição comum
+
+Base Flutter/Dart para Android, ligada ao Gateway real. Cadastro, login/logout, estado de maioridade, navegação, listas reais de feed, canais, supergrupos e conversas, criação de perfis alternativos e preferência de interação. Sem publicação, mensagens abertas, player, notificações ou nomes de terceiros (a API atual retorna IDs). Shorts indisponível. Sem modo restrito. Sem provedor real de maioridade: contas não verificadas não chegam à área social. Não use dados reais. Testes usam respostas sintéticas, nunca aprovam contas reais.
+
+Tokens ficam apenas em memória. Login exige consulta independente da maioridade; voltar ao primeiro plano reconsulta o servidor. Falha bloqueia a área social. Sessão expirada ou 401 limpa o acesso. Sem refresh token, armazenamento seguro persistente ou bloqueio de captura de tela. As APIs continuam responsáveis por autorização.
+
+## Desenvolvimento Android
+
+Instale Flutter 3.35.7, Python 3, Android SDK e JDK compatível. A plataforma Android é gerada localmente, sem sobrescrever o código Dart existente.
+
+```sh
+cd apps/lahos_app
+python3 tool/bootstrap_android.py
+flutter pub get
+flutter analyze
+flutter test
+```
+
+Para testar via USB ou emulador com Gateway no mesmo PC, use adb reverse. Se o servidor for separado, abra primeiro um túnel SSH local no PC: ssh -N -L 4100:127.0.0.1:4100 usuario@servidor. Mantenha o Gateway em loopback, sem exposição pública.
+
+```sh
+adb reverse tcp:4100 tcp:4100
+flutter run --dart-define=LAHOS_API_URL=http://127.0.0.1:4100 --dart-define=LAHOS_ALLOW_LOCAL_HTTP=true
+```
+
+HTTP somente em debug com opt-in e host local. Release exige HTTPS e não há domínio configurado. Não coloque segredos em dart-define. Não há APK publicado, assinatura, Google Play, iOS ou web. CI gera host descartável, analisa e testa Dart; ainda não compila APK nem certifica dispositivo real. Dependências não estão travadas por lockfile. Interface e tema são provisórios.

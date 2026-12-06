@@ -3,3 +3,11 @@ dist/
 .env
 *.log
 backups/
+
+.dart_tool/
+.flutter-plugins-dependencies
+build/
+apps/lahos_app/android/
+apps/lahos_app/.idea/
+apps/lahos_app/.metadata
+apps/lahos_app/*.iml

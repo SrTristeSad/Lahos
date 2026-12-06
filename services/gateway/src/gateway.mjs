@@ -4,6 +4,8 @@ import {attachRealtimeProxy} from './realtime-proxy.mjs';
 import { randomUUID } from 'node:crypto';
 
 const routes = [
+ ['GET', /^\/v1\/age-verification$/],
+ ['POST', /^\/v1\/age-verification\/request$/],
  ['GET', /^\/v1\/health$/],
  ['POST', /^\/v1\/auth\/(register|login|logout)$/],
  ['GET', /^\/v1\/profiles$/],

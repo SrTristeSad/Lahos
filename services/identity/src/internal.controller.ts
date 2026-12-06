@@ -10,10 +10,21 @@ class PenaltyInput {
  @IsIn(['suspend','reinstate']) action!:'suspend'|'reinstate';
  @IsString() @Length(10,1000) reason!:string;
 }
+class AgeDecisionInput {
+ @IsUUID() eventId!:string;
+ @IsUUID() requestId!:string;
+ @IsIn(['approved','rejected','revoked']) decision!:'approved'|'rejected'|'revoked';
+}
 class SocialActorInput { @IsOptional() @IsUUID() profileId?:string; }
 @Controller('internal/v1')
 export class InternalController {
  constructor(private readonly identity:IdentityService){}
+ @Post('age-verification/decision') @HttpCode(200)
+ ageDecision(@Body() body:AgeDecisionInput,@Headers('x-service-key') key?:string){
+  const expected=process.env.AGE_VERIFIER_KEY;
+  if(!expected||!/^[a-f0-9]{64}$/.test(expected)||!key||!/^[a-f0-9]{64}$/.test(key)||!timingSafeEqual(Buffer.from(key),Buffer.from(expected)))throw new UnauthorizedException();
+  return this.identity.recordAgeDecision({eventId:body.eventId.toLowerCase(),requestId:body.requestId.toLowerCase(),decision:body.decision});
+ }
  @Post('account-penalty') @HttpCode(200)
  penalty(@Body() body:PenaltyInput,@Headers('x-service-key') key?:string){
   const expected=process.env.SERVICE_KEY_ADMIN;

@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 const base='http://127.0.0.1:4191/v1';
 let child;
 before(async()=>{
- child=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:'4191',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),SUBJECT_KEY:'b'.repeat(64)},stdio:'inherit'});
+ child=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:'4191',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),AGE_VERIFIER_KEY:'d'.repeat(64),SUBJECT_KEY:'b'.repeat(64)},stdio:'inherit'});
  for(let i=0;i<100;i++){
   if(child.exitCode!==null) throw new Error('Identity exited');
   try{if((await fetch(base+'/health')).ok)return;}catch{}
@@ -67,4 +67,38 @@ test('login attempt limit applies to unknown accounts',async()=>{
  const email=randomUUID()+'@example.test';
  for(let i=0;i<5;i++) assert.equal((await call('POST','/auth/login',{email,password:'invalid-password'})).status,401);
  assert.equal((await call('POST','/auth/login',{email,password:'invalid-password'})).status,429);
+});
+
+
+test('age verification is account-wide, provider-only, idempotent and revocable',async()=>{
+ const email=randomUUID()+'@example.test',password='test-age-password-12345';
+ const reg=await call('POST','/auth/register',{email,password,displayName:'Synthetic'});
+ assert.equal(reg.status,201);
+ const login=await call('POST','/auth/login',{email,password});assert.equal(login.status,200);const token=login.data.accessToken;
+ const alias=await call('POST','/profiles',{displayName:'Synthetic alias'},token);assert.equal(alias.status,201);
+ assert.equal((await call('GET','/age-verification',null,token)).data.state,'not_started');
+ assert.equal((await call('POST','/age-verification/request',{ageVerified:true},token)).status,400);
+ const requests=await Promise.all([call('POST','/age-verification/request',{},token),call('POST','/age-verification/request',{},token)]);
+ assert.ok(requests.every(x=>x.status===200&&x.data.state==='pending'&&!x.data.ageVerified));
+ const requestId=requests[0].data.requestId;assert.equal(requests[1].data.requestId,requestId);
+ const send=(decision,eventId,key='d'.repeat(64),extra={})=>fetch('http://127.0.0.1:4191/internal/v1/age-verification/decision',{method:'POST',headers:{'content-type':'application/json','x-service-key':key},body:JSON.stringify({requestId,eventId,decision,...extra})});
+ assert.equal((await send('approved',randomUUID(),'0'.repeat(64))).status,401);
+ assert.equal((await send('approved',randomUUID(),'d'.repeat(64),{birthDate:'2000-01-01'})).status,400);
+ const approve=randomUUID();assert.equal((await send('approved',approve)).status,200);
+ assert.equal((await send('approved',approve)).status,200);
+ assert.equal((await send('rejected',approve)).status,409);
+ const status=await call('GET','/age-verification',null,token);assert.equal(status.data.state,'approved');assert.equal(status.data.ageVerified,true);
+ for(const profileId of [reg.data.profileId,alias.data.id]){
+  const check=await fetch('http://127.0.0.1:4191/internal/v1/resolve-profile',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token,'x-service-name':'trust','x-service-key':'a'.repeat(64)},body:JSON.stringify({profileId})});assert.equal(check.status,200);assert.equal((await check.json()).ageVerified,true);
+ }
+ assert.equal((await send('revoked',randomUUID())).status,200);
+ assert.equal((await call('GET','/age-verification',null,token)).status,401);
+ const again=await call('POST','/auth/login',{email,password});assert.equal(again.status,200);assert.equal(again.data.ageVerified,false);
+ assert.equal((await call('GET','/age-verification',null,again.data.accessToken)).data.state,'revoked');
+ assert.equal((await send('approved',approve)).status,200); // old event cannot restore age
+ assert.equal((await call('GET','/age-verification',null,again.data.accessToken)).data.ageVerified,false);
+ assert.equal((await send('approved',randomUUID())).status,409);
+ const next=await call('POST','/age-verification/request',{},again.data.accessToken);assert.equal(next.status,200);assert.notEqual(next.data.requestId,requestId);
+ const rejected=await fetch('http://127.0.0.1:4191/internal/v1/age-verification/decision',{method:'POST',headers:{'content-type':'application/json','x-service-key':'d'.repeat(64)},body:JSON.stringify({requestId:next.data.requestId,eventId:randomUUID(),decision:'rejected'})});
+ assert.equal(rejected.status,200);assert.equal((await call('GET','/age-verification',null,again.data.accessToken)).data.state,'rejected');
 });

@@ -81,6 +81,63 @@ export class IdentityService {
    return {operationId:input.operationId,suspended,appliedAt:result.rows[0].created_at};
   });
  }
+ // The external adapter is deliberately not implemented here. Only a
+ // configured, authenticated server-side adapter can record its decisions.
+ private ageDto(row:{state?:string;id?:string;expires_at?:Date;decided_at?:Date}|undefined,verified:boolean){
+  return {ageVerified:verified,state:row?.state??'not_started',requestId:row?.id??null,expiresAt:row?.state==='pending'?row.expires_at:null,verifiedAt:verified?row?.decided_at??null:null};
+ }
+ async ageStatus(auth?:string){
+  const account=await this.account(auth);
+  const {rows}=await this.db.pool.query(`SELECT a.age_verified_at, v.id,
+   CASE WHEN v.state='pending' AND v.expires_at<=now() THEN 'expired' ELSE v.state END AS state,
+   v.expires_at,v.decided_at
+   FROM accounts a LEFT JOIN LATERAL (SELECT * FROM age_verification_requests WHERE account_id=a.id ORDER BY created_at DESC,id DESC LIMIT 1) v ON true WHERE a.id=$1`,[account]);
+  return this.ageDto(rows[0],!!rows[0]?.age_verified_at);
+ }
+ async startAgeVerification(auth?:string){
+  if(!/^[a-f0-9]{64}$/.test(process.env.AGE_VERIFIER_KEY??''))throw new HttpException('Age verification provider unavailable',503);
+  const account=await this.account(auth);
+  return this.db.tx(async c=>{
+   const fresh=await c.query('SELECT id,age_verified_at FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account]);
+   if(!fresh.rowCount||!(await c.query('SELECT 1 FROM sessions WHERE account_id=$1 AND token_hash=$2 AND expires_at>now()',[account,this.token(auth)])).rowCount)throw new UnauthorizedException();
+   await c.query("UPDATE age_verification_requests SET state='expired' WHERE account_id=$1 AND state='pending' AND expires_at<=now()",[account]);
+   const active=await c.query("SELECT * FROM age_verification_requests WHERE account_id=$1 AND state IN ('pending','approved')",[account]);
+   if(active.rowCount)return this.ageDto(active.rows[0],!!fresh.rows[0].age_verified_at);
+   const recent=await c.query("SELECT count(*)::int AS total FROM age_verification_requests WHERE account_id=$1 AND created_at>now()-interval '24 hours'",[account]);
+   if(recent.rows[0].total>=3)throw new HttpException('Verification request limit reached',429);
+   const {rows}=await c.query('INSERT INTO age_verification_requests(id,account_id) VALUES($1,$2) RETURNING *',[randomUUID(),account]);
+   return this.ageDto(rows[0],false);
+  });
+ }
+ async recordAgeDecision(input:{eventId:string;requestId:string;decision:'approved'|'rejected'|'revoked'}){
+  return this.db.tx(async c=>{
+   await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,4101004))',[input.eventId]);
+   const prior=await c.query('SELECT * FROM age_verification_events WHERE id=$1',[input.eventId]);
+   if(prior.rowCount){
+    const e=prior.rows[0];
+    if(e.request_id!==input.requestId||e.decision!==input.decision)throw new ConflictException('Conflicting verification event');
+    return {eventId:input.eventId,recorded:true};
+   }
+   const target=await c.query('SELECT account_id FROM age_verification_requests WHERE id=$1',[input.requestId]);
+   if(!target.rowCount)throw new NotFoundException();
+   const account=target.rows[0].account_id;
+   const locked=await c.query('SELECT suspended_at FROM accounts WHERE id=$1 FOR UPDATE',[account]);
+   const current=await c.query('SELECT *,expires_at>now() AS current_request FROM age_verification_requests WHERE id=$1 FOR UPDATE',[input.requestId]);
+   const row=current.rows[0];
+   if(input.decision==='revoked'){
+    if(row.state!=='approved')throw new ConflictException('Verification is not approved');
+    await c.query("UPDATE age_verification_requests SET state='revoked',revoked_at=now() WHERE id=$1",[row.id]);
+    await c.query('UPDATE accounts SET age_verified_at=NULL WHERE id=$1',[account]);
+    await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
+   }else{
+    if(row.state!=='pending'||!row.current_request||locked.rows[0].suspended_at)throw new ConflictException('Verification request unavailable');
+    await c.query('UPDATE age_verification_requests SET state=$2,decided_at=now() WHERE id=$1',[row.id,input.decision]);
+    if(input.decision==='approved')await c.query('UPDATE accounts SET age_verified_at=now() WHERE id=$1',[account]);
+   }
+   await c.query('INSERT INTO age_verification_events(id,request_id,decision) VALUES($1,$2,$3)',[input.eventId,input.requestId,input.decision]);
+   return {eventId:input.eventId,recorded:true};
+  });
+ }
  async health(){await this.db.pool.query('SELECT 1');return {status:'ok',service:'identity'};}
  private token(auth?:string){
   const match=auth?.match(/^Bearer ([a-f0-9]{64})$/);

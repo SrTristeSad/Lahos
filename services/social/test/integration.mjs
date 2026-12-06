@@ -14,7 +14,7 @@ async function start(args,env,health){
  }throw new Error('Startup timeout');
 }
 before(async()=>{
- await start(['../identity/dist/main.js'],{PORT:'4193',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_SOCIAL:'f'.repeat(64)},identity+'/v1/health');
+ await start(['../identity/dist/main.js'],{PORT:'4193',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_SOCIAL:'f'.repeat(64),AGE_VERIFIER_KEY:'9'.repeat(64)},identity+'/v1/health');
  await start(['../trust/src/main.mjs'],{PORT:'4194',HOST:'127.0.0.1',DATABASE_URL:process.env.TRUST_DATABASE_URL,IDENTITY_URL:identity,IDENTITY_TRUST_KEY:'a'.repeat(64),CALLER_KEY_SOCIAL:'c'.repeat(64)},trust+'/health');
  await start(['src/main.mjs'],{PORT:'4195',HOST:'127.0.0.1',DATABASE_URL:process.env.SOCIAL_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,IDENTITY_SOCIAL_KEY:'f'.repeat(64),TRUST_SOCIAL_KEY:'c'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true'},social+'/health');
 });
@@ -61,4 +61,18 @@ test('feed, ownership, account-level likes, comments and blocks',async()=>{
  assert.equal((await call(social,'GET',p,null,b.token)).status,200);
  assert.equal((await call(social,'DELETE',p+'/like',null,b.token)).status,204);
  assert.equal((await call(social,'GET',p,null,a.token)).data.likes,0);
+});
+
+
+test('social production age gate follows trusted verification and revocation',async()=>{
+ const strict='http://127.0.0.1:4204';
+ await start(['src/main.mjs'],{PORT:'4204',HOST:'127.0.0.1',DATABASE_URL:process.env.SOCIAL_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,IDENTITY_SOCIAL_KEY:'f'.repeat(64),TRUST_SOCIAL_KEY:'c'.repeat(64),NODE_ENV:'production',ALLOW_UNVERIFIED_DEV:'true'},strict+'/health');
+ const a=await account();
+ assert.equal((await call(strict,'GET','/v1/social/feed',null,a.token,a.id)).status,403);
+ const req=await call(identity,'POST','/v1/age-verification/request',{},a.token);assert.equal(req.status,200);
+ const decision=async value=>fetch(identity+'/internal/v1/age-verification/decision',{method:'POST',headers:{'content-type':'application/json','x-service-key':'9'.repeat(64)},body:JSON.stringify({eventId:randomUUID(),requestId:req.data.requestId,decision:value})});
+ assert.equal((await decision('approved')).status,200);
+ assert.equal((await call(strict,'GET','/v1/social/feed',null,a.token,a.id)).status,200);
+ assert.equal((await decision('revoked')).status,200);
+ assert.equal((await call(strict,'GET','/v1/social/feed',null,a.token,a.id)).status,401);
 });

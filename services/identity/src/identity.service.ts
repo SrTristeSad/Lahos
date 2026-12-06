@@ -286,10 +286,12 @@ export class IdentityService {
    const hash=await argon2.hash(newPassword,{type:argon2.argon2id});
    await this.db.tx(async c=>{
     await this.lockActive(c,account,auth);
-    const result=await c.query('UPDATE accounts SET password_hash=$1 WHERE id=$2 AND password_hash=$3',[hash,account,initial.passwordHash]);
+    const result=await c.query('UPDATE accounts SET password_hash=$1 WHERE id=$2 AND password_hash=$3 RETURNING email',[hash,account,initial.passwordHash]);
     if(!result.rowCount)throw new ConflictException('Credentials changed');
     await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
     await c.query('DELETE FROM password_change_limits WHERE account_id=$1',[account]);
+    // An authenticated successful change resets the previous login bucket.
+    await c.query('DELETE FROM login_limits WHERE email_key=$1',[digest(result.rows[0].email)]);
    });
   }finally{this.changingPasswords--;}
  }

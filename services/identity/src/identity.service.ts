@@ -33,6 +33,11 @@ export class IdentityService {
   if(!rows[0]) throw new NotFoundException();
   return {profileId,ageVerified:!!rows[0].age_verified_at,subject:createHmac('sha256',serviceKey).update(scope+':'+account).digest('hex')};
  }
+ async trustTarget(profileId:string,subjectKey:string){
+  const {rows}=await this.db.pool.query('SELECT account_id FROM profiles WHERE id=$1',[profileId]);
+  if(!rows[0]) throw new NotFoundException();
+  return {subject:createHmac('sha256',subjectKey).update('trust:'+rows[0].account_id).digest('hex')};
+ }
  async health(){await this.db.pool.query('SELECT 1');return {status:'ok',service:'identity'};}
  private token(auth?:string){
   const match=auth?.match(/^Bearer ([a-f0-9]{64})$/);

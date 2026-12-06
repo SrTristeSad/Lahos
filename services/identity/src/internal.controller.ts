@@ -6,6 +6,13 @@ class ResolveInput { @IsUUID() profileId!:string; }
 @Controller('internal/v1')
 export class InternalController {
  constructor(private readonly identity:IdentityService){}
+ @Post('trust-target') @HttpCode(200)
+ target(@Body() body:ResolveInput,@Headers('x-service-key') key?:string){
+  const expected=process.env.SERVICE_KEY_TRUST;
+  const subjectKey=process.env.SUBJECT_KEY;
+  if(!expected || !subjectKey || !/^[a-f0-9]{64}$/.test(expected) || !/^[a-f0-9]{64}$/.test(subjectKey) || !key || !/^[a-f0-9]{64}$/.test(key) || !timingSafeEqual(Buffer.from(key),Buffer.from(expected))) throw new UnauthorizedException();
+  return this.identity.trustTarget(body.profileId,subjectKey);
+ }
  @Post('resolve-profile') @HttpCode(200)
  resolve(@Body() body:ResolveInput,@Headers('authorization') auth?:string,@Headers('x-service-name') name?:string,@Headers('x-service-key') key?:string){
   if(!name || !['social','channels','messenger','trust','media','discovery','notifications'].includes(name)) throw new UnauthorizedException();

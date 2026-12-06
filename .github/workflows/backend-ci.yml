@@ -44,6 +44,17 @@ jobs:
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_initial.sql
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_login_limits.sql
       - run: node --test test/integration.mjs
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lahos_trust_test'
+      - run: npm install
+        working-directory: services/trust
+      - run: psql "$TRUST_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_initial.sql
+        working-directory: services/trust
+        env:
+          TRUST_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_trust_test
+      - run: npm test
+        working-directory: services/trust
+        env:
+          TRUST_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_trust_test
   gateway-test:
     runs-on: ubuntu-latest
     defaults:

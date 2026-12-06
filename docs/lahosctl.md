@@ -1,6 +1,6 @@
 # LahosCTL — instalação local nativa
 
-Primeira versão para Ubuntu Server 24.04 LTS ou Linux equivalente com Python 3.12+, systemd, PostgreSQL local, Git, FFmpeg e Node.js 22+ com npm em /usr/bin/node. Instale essas dependências por fontes confiáveis antes de usar. Não instala pacotes do sistema nem usa Docker. Apenas servidor de desenvolvimento restrito: as unidades usam NODE_ENV=production para manter os mecanismos sintéticos desligados, não significa que o produto está pronto para produção.
+Primeira versão para Ubuntu Server 24.04 LTS ou Linux equivalente com Python 3.12+, systemd, PostgreSQL local, Git, FFmpeg e Node.js 22+ com npm em /usr/bin/node. Instale essas dependências por fontes confiáveis antes de usar. Não instala pacotes do sistema nem usa Docker. Consulte [preparação do servidor](server-local.md) para dependências, host-check e setup em uma etapa. Apenas servidor de desenvolvimento restrito: as unidades usam NODE_ENV=production para manter os mecanismos sintéticos desligados, não significa que o produto está pronto para produção.
 
 Em uma máquina nova, clone o repositório e confira o commit antes de executar scripts privilegiados. Execute a partir do checkout confiável:
 
@@ -22,7 +22,7 @@ PostgreSQL: um banco e papel de login não-superusuário por serviço persistent
 
 Migrações: somente com serviços parados; histórico por banco com SHA-256 dos arquivos; migração e registro na mesma transação. Não altera migrações aplicadas nem adota bancos antigos sem histórico automaticamente. Falha parcial entre bancos pode exigir intervenção; não há rollback distribuído. Não apague bancos para contornar erros. Use backup antes de qualquer mudança.
 
-Esta versão é instalação inicial, não atualização in-place: recusa /opt/lahos existente. Backup e restauração offline são descritos abaixo. Atualização de versão, rollback, monitoramento contínuo e isolamento avançado permanecem pendentes. Não use dados reais. Testes CI validam geração de configuração e formato de migrações, mas não executam instalação root/systemd em uma máquina Ubuntu real.
+O comando install é exclusivamente inicial e recusa /opt/lahos existente. Use os procedimentos de atualização, rollback e monitoramento descritos abaixo para instalações existentes. Não use dados reais. Testes CI validam geração de configuração e formato de migrações, mas não executam instalação root/systemd em uma máquina Ubuntu real.
 
 
 ## Backup e restauração offline
@@ -100,3 +100,7 @@ O timer atualizado usa RuntimeDirectory=lahos-monitor, root:lahos_admin 0750, pr
 
 ## Revisão e quarentena de mídia (offline)
 Após atualizar e migrar para a versão com 005_quarantine, pare todos os serviços e desative o monitor durante manutenção. Consulte mídia por metadados, sem abrir arquivos: sudo python3 /opt/lahos/scripts/lahosctl.py media-review --classification pending --limit 50. Use media-history UUID_DO_ARQUIVO para consultar as decisões. Para bloquear um arquivo, gere e guarde um UUID de operação independente e execute media-quarantine UUID_DO_ARQUIVO --operation UUID_DA_OPERACAO --confirm UUID_DO_ARQUIVO. A justificativa será solicitada sem eco no terminal; não inclua dados pessoais. Repetição exige mesmo UUID e justificativa. A quarentena é terminal no banco em execução e preserva arquivos; não há liberação nem exclusão física. Não use este fluxo para eliminar evidências. Antes de restaurar backups anteriores, avalie decisões posteriores ao backup e mantenha serviços desligados até conciliação. O registro não substitui armazenamento de auditoria externo. Nenhum comando privilegiado é exposto ao painel web. Sem validação em servidor físico ainda.
+
+## Instalação inicial assistida
+
+host-check (opcional --json) não precisa de root, verifica Ubuntu 24.04, ferramentas, PostgreSQL 16, espaço, RAM e portas livres; em servidor instalado portas ocupadas são esperadas. setup --confirm SHA_COMPLETO [--source CHECKOUT] [--start] usa o bloqueio local, exige checkout confiável, recusa estado prévio e executa etapas na ordem. Não apaga estado parcial, não modifica APT, firewall ou pg_hba.conf. admin-bootstrap USUARIO exige terminal interativo e esquema atualizado, cria somente o primeiro owner por processo Node sem privilégios e transação auditada. Não faz reset de senha. As rotas de produção e verificação continuam restritas. Não confunda este procedimento com restauração de backup.

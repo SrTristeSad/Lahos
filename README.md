@@ -39,3 +39,7 @@ Para instalar o APK de desenvolvimento no Windows, consulte o [guia de instalaç
 ### Laboratório local descartável
 
 [Guia do laboratório nativo](docs/lab-local.md): validação ponta a ponta dos serviços com bancos temporários e contas sintéticas, sem Docker e sem tocar na instalação oficial. Permite teste manual do APK pelo túnel SSH.
+
+### Instalação inicial assistida
+
+O [guia de servidor Linux](docs/server-local.md) agora apresenta `host-check`, `setup --confirm SHA_COMPLETO` e `admin-bootstrap`. Instalação nativa em Ubuntu 24.04, sem Docker, sem apagar bancos existentes e sem abrir portas públicas.

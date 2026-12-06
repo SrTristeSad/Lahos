@@ -2,6 +2,8 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch, Mock
+import lahos_setup as setup_tools
 import json
 import lahos_backup as b
 
@@ -92,5 +94,25 @@ class ReleaseTests(unittest.TestCase):
             rows=ctl.migration_manifest(path.resolve().parents[1],service)
             self.assertTrue(rows)
             for row in rows:self.assertRegex(row.split()[1],r"^[a-f0-9]{64}$")
+
+class SetupTests(unittest.TestCase):
+    def test_commit_and_credentials(self):
+        self.assertTrue(setup_tools.valid_commit("a"*40))
+        self.assertFalse(setup_tools.valid_commit("main"))
+        self.assertEqual(setup_tools.owner_credentials(" Owner ","x"*16,"x"*16),("owner","x"*16))
+        for user,pw,confirm in [("x","x"*16,"x"*16"),("owner","short","short"),("owner","x"*16,"y"*16),("owner","x"*16+"\n","x"*16+"\n")]:
+            with self.assertRaises(ValueError):setup_tools.owner_credentials(user,pw,confirm)
+    def test_warnings_do_not_block(self):
+        self.assertEqual(setup_tools.failed([{"check":"ram","blocking":False,"ok":False},
+            {"check":"node","blocking":True,"ok":False}]),["node"])
+    def test_existing_installation_refused_before_mutation(self):
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(ctl,"ROOT",Path(d)),patch.object(ctl,"run",return_value=Mock(stdout="a"*40)),patch.object(ctl,"install") as install:
+                with self.assertRaises(ctl.Failure):ctl.fresh_setup(Path(d),"a"*40)
+                install.assert_not_called()
+    def test_wrong_commit_refused(self):
+        with patch.object(ctl,"run",return_value=Mock(stdout="a"*40)),patch.object(ctl,"install") as install:
+            with self.assertRaises(ctl.Failure):ctl.fresh_setup(Path("/tmp"),"b"*40)
+            install.assert_not_called()
 
 if __name__=="__main__":unittest.main()

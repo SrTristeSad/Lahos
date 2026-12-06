@@ -23,6 +23,8 @@ import lahos_backup as backup_tools
 import lahos_monitor as monitor_tools
 import lahos_media_review as media_review
 import getpass
+import time
+import lahos_setup as setup_tools
 
 ROOT = Path("/opt/lahos")
 CONFIG = Path("/etc/lahos")
@@ -673,11 +675,102 @@ def media_review_action(args):
     if args.command=="media-quarantine":
         print("Quarentena registrada; arquivos preservados. Nenhuma liberacao automatica.")
 
+def host_check(as_json=False):
+    checks=setup_tools.host_checks(PORTS.values())
+    if as_json:
+        print(json.dumps({"checks":checks,"ready":not setup_tools.failed(checks)},ensure_ascii=True,indent=2))
+    else:
+        for item in checks:
+            label="OK" if item["ok"] else ("ERRO" if item["blocking"] else "AVISO")
+            print(label,item["check"],"-",item["detail"])
+        if setup_tools.failed(checks):
+            print("Pacotes Ubuntu sugeridos: "+" ".join(setup_tools.APT_PACKAGES))
+            print("Node.js 22+ deve ser instalado separadamente por fonte confiavel.")
+    return 1 if setup_tools.failed(checks) else 0
+
+def fresh_setup(source,confirmed,start=False):
+    # Only initial installs; never use this command to update or recover.
+    commit=run(["git","-c","safe.directory="+str(source),"-C",source,"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+    if not setup_tools.valid_commit(confirmed) or commit!=confirmed:
+        raise Failure("Confirme o SHA completo de HEAD confiavel com --confirm.")
+    for path in (ROOT,CONFIG,MEDIA,RELEASES,*[UNITS/u for u in unit_names()],
+                 UNITS/"lahos-monitor.timer",UNITS/"lahos-monitor.service"):
+        if path.exists() or path.is_symlink():
+            raise Failure("Instalacao ou dados existentes: "+str(path)+". Use os comandos de manutencao.")
+    if host_check()!=0:
+        raise Failure("Requisitos do host nao atendidos.")
+    for unit in [*unit_names(),"lahos-monitor.timer","lahos-monitor.service"]:
+        state=run(["systemctl","show","-p","LoadState","--value",unit],capture_output=True,text=True).stdout.strip()
+        if state!="not-found":
+            raise Failure("Unidade existente ou estado desconhecido: "+unit)
+    # PostgreSQL must already be running. Never adopt existing roles/databases.
+    if pg_admin("SELECT current_setting('server_version_num')::int/10000;")!="16":
+        raise Failure("PostgreSQL local deve ser major 16.")
+    names=",".join("'lahos_"+s+"'" for s in DATABASES)
+    count=pg_admin("SELECT (SELECT count(*) FROM pg_roles WHERE rolname IN ("+names+"))+(SELECT count(*) FROM pg_database WHERE datname IN ("+names+"));")
+    if count!="0":
+        raise Failure("Papeis ou bancos Lahos existentes; nao sera feita adocao automatica.")
+    print("Instalacao inicial do commit",commit,flush=True)
+    # A failed stage preserves all state. No destructive rollback.
+    for label,action in (("install",lambda:install(source)),("configure",configure),
+                         ("databases",databases),("migrate",migrate),("units",units)):
+        print("Etapa:",label,flush=True)
+        action()
+    check_release_schema(load_config())
+    if start:
+        lifecycle("start")
+        if not wait_healthy():
+            raise Failure("Inicio sem saude confirmada. Consulte status/logs; nao habilitado no boot.")
+    print("Instalacao preparada. Inicializacao automatica nao foi habilitada.")
+    print("Crie o primeiro administrador com admin-bootstrap; consulte status.")
+
+def wait_healthy(timeout=90):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        if all(subprocess.run(["systemctl","is-active","--quiet",unit],timeout=5).returncode==0
+               for unit in unit_names()) and all(monitor_tools.api_health(port,HEALTH.get(service,"/health"))["ok"]
+                                               for service,port in PORTS.items()):
+            return True
+        time.sleep(2)
+    return False
+
+def admin_bootstrap(username):
+    if RESTORE_MARKER.exists() or UPDATE_MARKER.exists():
+        raise Failure("Manutencao incompleta.")
+    if not sys.stdin.isatty():
+        raise Failure("Use um terminal interativo para criar o administrador.")
+    envs=load_config()
+    check_release_schema(envs)
+    if db_query("admin",envs["admin"],"SELECT count(*) FROM administrators;")!="0":
+        raise Failure("Ja existe administrador. Bootstrap nao altera credenciais.")
+    account=ensure_user(service_user("admin"))
+    if account.pw_uid==0:
+        raise Failure("Usuario administrativo inseguro.")
+    try:
+        user,password=setup_tools.owner_credentials(username,getpass.getpass("Senha do administrador: "),
+                                                  getpass.getpass("Confirme a senha: "))
+    except ValueError as exc:
+        raise Failure(str(exc)) from exc
+    # The Node bootstrap enforces a transaction lock and unique first owner.
+    # No password or DATABASE_URL in argv, output, or shell history.
+    env={"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LANG":"C.UTF-8",
+         "HOME":"/nonexistent","DATABASE_URL":envs["admin"]["DATABASE_URL"],"NODE_ENV":"production"}
+    result=subprocess.run(["runuser","-u",service_user("admin"),"--","/usr/bin/node",
+                           str(ROOT/"services/admin/src/bootstrap.mjs"),user],
+                          cwd=ROOT/"services/admin",env=env,input=password+"\n",
+                          text=True,capture_output=True,timeout=30)
+    if result.returncode!=0:
+        raise Failure("Bootstrap falhou. Confira banco, usuario e existencia de administrador.")
+    print("Primeiro administrador criado. Painel em http://127.0.0.1:4109 via tunel SSH.")
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="command",required=True)
     install_parser=sub.add_parser("install",help="instala codigo de checkout Git confiavel")
     install_parser.add_argument("--source",type=Path,default=Path(__file__).resolve().parents[1])
+    host=sub.add_parser("host-check");host.add_argument("--json",action="store_true")
+    setup=sub.add_parser("setup");setup.add_argument("--source",type=Path,default=Path(__file__).resolve().parents[1]);setup.add_argument("--confirm",required=True);setup.add_argument("--start",action="store_true")
+    admin=sub.add_parser("admin-bootstrap");admin.add_argument("username")
     for cmd in ("configure","databases","migrate","units","start","stop","enable","disable","status"):
         sub.add_parser(cmd)
     logs=sub.add_parser("logs");logs.add_argument("service",choices=START_ORDER)
@@ -693,6 +786,7 @@ def main():
     history=sub.add_parser("media-history");history.add_argument("asset")
     quarantine=sub.add_parser("media-quarantine");quarantine.add_argument("asset");quarantine.add_argument("--operation",required=True);quarantine.add_argument("--confirm",required=True)
     args=parser.parse_args()
+    if args.command=="host-check":return host_check(args.json)
     require_root()
     if args.command=="status":return status()
     if args.command=="monitor" and args.action!="enable":
@@ -700,7 +794,9 @@ def main():
     if args.command=="logs":
         run(["journalctl","-u","lahos-"+args.service+".service","-n","100","--no-pager"]);return 0
     with exclusive():
-        if args.command=="install":install(args.source.resolve())
+        if args.command=="setup":fresh_setup(args.source.resolve(),args.confirm,args.start)
+        elif args.command=="admin-bootstrap":admin_bootstrap(args.username)
+        elif args.command=="install":install(args.source.resolve())
         elif args.command in ("start","stop","enable","disable"):lifecycle(args.command)
         elif args.command=="backup":backup_all()
         elif args.command=="version":version()
@@ -717,7 +813,7 @@ def main():
 if __name__=="__main__":
     os.umask(0o077)
     try:sys.exit(main())
-    except (Failure,media_review.ReviewError,backup_tools.BackupError,subprocess.CalledProcessError,OSError) as exc:
+    except (Failure,media_review.ReviewError,backup_tools.BackupError,subprocess.SubprocessError,OSError) as exc:
         # A failed postgres admin command can include password SQL in stderr;
         # never print captured subprocess output.
         print("Erro:",str(exc),file=sys.stderr)

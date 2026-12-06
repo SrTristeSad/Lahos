@@ -1,19 +1,44 @@
-# Servidor local Linux
+# Servidor local Linux — Lahos
 
-Instale Node.js 22+, PostgreSQL e Git. Configure o Identity conforme seu README, execute a migração e compile com npm run build. Teste ambos os serviços manualmente antes de instalar as unidades systemd.
+Perfil inicial: Ubuntu Server 24.04 LTS, PostgreSQL 16, Node.js 22+ em /usr/bin/node, Python 3.12, systemd e FFmpeg. Sem Docker. Use máquina dedicada e checkout Git confiável. Não execute comandos privilegiados de um checkout que não revisou.
 
-Para instalação nativa em /opt/lahos, crie um usuário de sistema lahos sem login, coloque o código e os artefatos compilados em /opt/lahos com permissões de leitura para esse usuário e crie /etc/lahos/identity.env e /etc/lahos/gateway.env a partir dos exemplos. Restrinja os arquivos de ambiente a root (0600). Confirme o caminho de node com command -v node e ajuste as unidades se necessário.
+## Preparar dependências
+
+No Ubuntu, instale os pacotes pelos repositórios configurados e confiáveis:
 
 ```sh
-sudo cp infrastructure/systemd/lahos-*.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now lahos-identity lahos-gateway
-sudo systemctl status lahos-identity lahos-gateway
-curl http://127.0.0.1:4100/v1/health
+sudo apt update
+sudo apt install git python3 postgresql-16 postgresql-client-16 ffmpeg ca-certificates build-essential pkg-config
+sudo systemctl start postgresql
 ```
 
-Logs: journalctl -u lahos-identity -u lahos-gateway. Os serviços escutam somente no loopback por padrão. Não abra portas públicas. Para teste com celular na LAN, configure acesso privado ao gateway, nunca ao PostgreSQL ou ao Identity diretamente.
+Instale Node.js 22+ e npm separadamente por uma fonte confiável adequada ao Ubuntu; o instalador não baixa scripts externos nem modifica repositórios APT. Verifique `/usr/bin/node --version`. Não substitua uma instalação do Node sem avaliar dependências. 
 
-Migração: faça backup consistente do banco com pg_dump, preserve os arquivos de configuração privados e restaure em nova máquina. Os tokens de sessão persistem no banco; o endpoint do Identity é configurável no Gateway. Teste a restauração antes de desativar a máquina antiga.
+## Instalar em máquina nova
 
-Estado: configuração inicial, ainda não validada em Linux real.
+Clone o repositório (se privado, autentique-se pelo método Git/SSH apropriado). Confira o SHA do commit e o código.
+
+```sh
+git clone https://github.com/SrTristeSad/Lahos.git
+cd Lahos
+python3 scripts/lahosctl.py host-check
+git rev-parse HEAD
+```
+
+Use o SHA completo revisado no comando abaixo, substituindo SHA_DO_COMMIT:
+
+```sh
+sudo python3 scripts/lahosctl.py setup --confirm SHA_DO_COMMIT
+```
+
+O comando exige PostgreSQL 16 já ligado, portas 4100–4109 livres, ausência de instalação/configuração, dados, unidades e bancos/papéis Lahos. Instala código rastreado, compila dependências como usuário sem privilégios, gera segredos, provisiona bancos e migrações, instala unidades. Por padrão deixa serviços parados. Acrescente --start se desejar iniciar imediatamente e checar saúde. Nunca habilita no boot sozinho. Se falhar, preserve os arquivos e siga o guia [LahosCTL](lahosctl.md); não apague bancos ou tente setup novamente sobre instalação parcial. Não há rollback destrutivo.
+
+```sh
+sudo python3 /opt/lahos/scripts/lahosctl.py admin-bootstrap owner
+sudo python3 /opt/lahos/scripts/lahosctl.py start
+sudo python3 /opt/lahos/scripts/lahosctl.py status
+```
+
+O bootstrap pede a senha duas vezes em terminal, sem eco, exige 16–128 caracteres e recusa se já houver administrador. Para abrir o painel no PC, use túnel SSH `ssh -N -L 4109:127.0.0.1:4109 usuario@servidor` e abra http://127.0.0.1:4109. O Gateway permanece em 4100 no loopback; use o [guia Android](android-local.md) ou o [laboratório](lab-local.md) para testes sintéticos. Não exponha portas públicas.
+
+Após validar a instalação, execute `sudo python3 /opt/lahos/scripts/lahosctl.py enable` se desejar iniciar no boot. Para métricas, use diagnose ou monitor enable. Consulte o guia LahosCTL para backup, restauração, atualizações e quarentena. Host-check é diagnóstico local, não garantia de capacidade; sugere pelo menos 4 GiB RAM e 5 GiB livres nos volumes de código e dados apenas para instalação inicial, não dimensionamento de produção. Instalação completa e bootstrap via systemd ainda precisam de validação em uma máquina física.

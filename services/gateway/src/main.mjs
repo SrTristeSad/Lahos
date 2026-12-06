@@ -1,4 +1,4 @@
 import { createGateway } from './gateway.mjs';
-const server=createGateway({identityUrl:process.env.IDENTITY_URL});
+const server=createGateway({identityUrl:process.env.IDENTITY_URL,socialUrl:process.env.SOCIAL_URL});
 server.listen(Number(process.env.PORT??4100),process.env.HOST??'127.0.0.1');
 for(const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>server.close(()=>process.exit(0)));

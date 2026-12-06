@@ -1,0 +1,119 @@
+import express from 'express';
+import {randomUUID} from 'node:crypto';
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const hex=/^[0-9a-f]{64}$/;
+class ApiError extends Error {constructor(status,message){super(message);this.status=status;}}
+function id(value){if(typeof value!=='string'||!uuid.test(value))throw new ApiError(400,'Invalid identifier');return value.toLowerCase();}
+function textBody(body,max){
+ if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1||typeof body.text!=='string')throw new ApiError(400,'Invalid body');
+ const text=body.text.trim();if(!text||text.length>max)throw new ApiError(400,'Invalid text length');return text;
+}
+function upstream(value){
+ const u=new URL(value);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');return u;
+}
+const dto=r=>({id:r.id,profileId:r.author_profile_id,text:r.body,createdAt:r.created_at});
+export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false}){
+ const identity=upstream(identityUrl),trust=upstream(trustUrl);
+ if(!hex.test(identityKey??'')||!hex.test(trustKey??''))throw new Error('Missing service credentials');
+ const app=express();app.disable('x-powered-by');
+ app.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
+ app.use(express.json({limit:'32kb'}));
+ app.get('/health',async(req,res)=>{await pool.query('SELECT 1');res.json({status:'ok',service:'social'});});
+ async function call(base,path,key,auth,body){
+  let r;
+  try{r=await fetch(new URL(path,base),{method:'POST',headers:{'content-type':'application/json',authorization:auth,'x-service-name':'social','x-service-key':key},body:JSON.stringify(body),signal:AbortSignal.timeout(4000),redirect:'error'});}
+  catch{throw new ApiError(503,'Dependency unavailable');}
+  if(r.status===401)throw new ApiError(401,'Unauthorized');
+  if(r.status===404)throw new ApiError(404,'Not found');
+  if(!r.ok)throw new ApiError(503,'Dependency unavailable');
+  return r.status===204?null:r.json();
+ }
+ async function actor(req){
+  const auth=req.get('authorization');
+  if(!auth||!/^Bearer [a-f0-9]{64}$/.test(auth))throw new ApiError(401,'Unauthorized');
+  const selected=req.get('x-profile-id');
+  const a=await call(identity,'/internal/v1/social-actor',identityKey,auth,selected?{profileId:id(selected)}:{});
+  if(!a||!hex.test(a.subject??'')||!uuid.test(a.profileId??'')||typeof a.isPublic!=='boolean')throw new ApiError(503,'Invalid identity');
+  if(a.ageVerified!==true&&!allowUnverified)throw new ApiError(403,'Age verification required');
+  return {...a,auth};
+ }
+ async function blocked(a,target){
+  if(a.profileId===target)return false;
+  const r=await call(trust,'/internal/v1/blocks/check',trustKey,a.auth,{actorProfileId:a.profileId,targetProfileId:target});
+  if(typeof r?.restricted!=='boolean')throw new ApiError(503,'Invalid restriction response');
+  return r.restricted;
+ }
+ async function postFor(a,postId){
+  const {rows}=await pool.query('SELECT * FROM posts WHERE id=$1 AND deleted_at IS NULL',[id(postId)]);
+  const p=rows[0];if(!p||await blocked(a,p.author_profile_id))throw new ApiError(404,'Not found');return p;
+ }
+ function cursor(req){return req.query.cursor===undefined?null:id(req.query.cursor);}
+ async function page(a,rows){
+  // Bound work and fail closed if Trust is unavailable. Never serialize subjects.
+  const allowed=await Promise.all(rows.map(async r=>!(await blocked(a,r.author_profile_id))));
+  return {items:rows.filter((_,i)=>allowed[i]).map(dto),nextCursor:rows.length===20?rows.at(-1).id:null};
+ }
+ app.post('/v1/social/posts',async(req,res)=>{
+  const a=await actor(req);if(!a.isPublic)throw new ApiError(403,'Personal posts require public profile');
+  const text=textBody(req.body,5000);
+  const {rows}=await pool.query('INSERT INTO posts(id,author_profile_id,author_subject,body) VALUES($1,$2,$3,$4) RETURNING *',[randomUUID(),a.profileId,a.subject,text]);
+  res.status(201).json(dto(rows[0]));
+ });
+ app.get('/v1/social/feed',async(req,res)=>{
+  const a=await actor(req),after=cursor(req);
+  const {rows}=await pool.query('SELECT * FROM posts WHERE deleted_at IS NULL AND ($1::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM posts WHERE id=$1)) ORDER BY created_at DESC,id DESC LIMIT 20',[after]);
+  res.json(await page(a,rows));
+ });
+ app.get('/v1/social/posts/:id',async(req,res)=>{
+  const a=await actor(req),p=await postFor(a,req.params.id);
+  const {rows}=await pool.query('SELECT count(*)::int AS count,coalesce(bool_or(subject=$2),false) AS liked FROM likes WHERE post_id=$1',[p.id,a.subject]);
+  res.json({...dto(p),likes:rows[0].count,liked:rows[0].liked});
+ });
+ app.delete('/v1/social/posts/:id',async(req,res)=>{
+  const a=await actor(req);
+  const {rowCount}=await pool.query('UPDATE posts SET deleted_at=now() WHERE id=$1 AND author_subject=$2 AND deleted_at IS NULL',[id(req.params.id),a.subject]);
+  if(!rowCount)throw new ApiError(404,'Not found');res.sendStatus(204);
+ });
+ app.put('/v1/social/posts/:id/like',async(req,res)=>{
+  const a=await actor(req),p=await postFor(a,req.params.id);
+  await pool.query('INSERT INTO likes(post_id,subject,profile_id) VALUES($1,$2,$3) ON CONFLICT(post_id,subject) DO NOTHING',[p.id,a.subject,a.profileId]);
+  res.sendStatus(204);
+ });
+ app.delete('/v1/social/posts/:id/like',async(req,res)=>{
+  const a=await actor(req);
+  await pool.query('DELETE FROM likes WHERE post_id=$1 AND subject=$2',[id(req.params.id),a.subject]);
+  res.sendStatus(204);
+ });
+ app.post('/v1/social/posts/:id/comments',async(req,res)=>{
+  const a=await actor(req),p=await postFor(a,req.params.id),text=textBody(req.body,2000);
+  const {rows}=await pool.query('INSERT INTO comments(id,post_id,author_profile_id,author_subject,body) VALUES($1,$2,$3,$4,$5) RETURNING *',[randomUUID(),p.id,a.profileId,a.subject,text]);
+  res.status(201).json(dto(rows[0]));
+ });
+ app.get('/v1/social/posts/:id/comments',async(req,res)=>{
+  const a=await actor(req),p=await postFor(a,req.params.id),after=cursor(req);
+  const {rows}=await pool.query('SELECT * FROM comments WHERE post_id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM comments WHERE id=$2 AND post_id=$1)) ORDER BY created_at DESC,id DESC LIMIT 20',[p.id,after]);
+  res.json(await page(a,rows));
+ });
+ app.delete('/v1/social/comments/:id',async(req,res)=>{
+  const a=await actor(req);
+  const {rowCount}=await pool.query('UPDATE comments SET deleted_at=now() WHERE id=$1 AND author_subject=$2 AND deleted_at IS NULL',[id(req.params.id),a.subject]);
+  if(!rowCount)throw new ApiError(404,'Not found');res.sendStatus(204);
+ });
+ for(const action of ['add','remove']){
+  app.post('/v1/social/blocks/'+action,async(req,res)=>{
+   const a=await actor(req);
+   if(!req.body||Object.keys(req.body).length!==1)throw new ApiError(400,'Invalid body');
+   await call(trust,'/internal/v1/blocks/'+action,trustKey,a.auth,{actorProfileId:a.profileId,targetProfileId:id(req.body.targetProfileId)});
+   res.sendStatus(204);
+  });
+ }
+ app.use((req,res)=>res.status(404).json({message:'Not found'}));
+ app.use((err,req,res,next)=>{
+  if(res.headersSent)return next(err);
+  if(err instanceof ApiError)return res.status(err.status).json({message:err.message});
+  if(err.type==='entity.too.large')return res.status(413).json({message:'Request too large'});
+  if(err.type==='entity.parse.failed')return res.status(400).json({message:'Invalid JSON'});
+  res.status(503).json({message:'Social unavailable'});
+ });
+ return app;
+}

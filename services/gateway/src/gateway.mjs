@@ -9,21 +9,37 @@ const routes = [
  ['DELETE', /^\/v1\/profiles\/[0-9a-f-]{36}$/i],
  ['PUT', /^\/v1\/preferences\/interaction-profile$/]
 ];
+const socialRoutes=[
+ ['GET',/^\/v1\/social\/feed$/],
+ ['POST',/^\/v1\/social\/posts$/],
+ ['GET',/^\/v1\/social\/posts\/[0-9a-f-]{36}(?:\/comments)?$/i],
+ ['POST',/^\/v1\/social\/posts\/[0-9a-f-]{36}\/comments$/i],
+ ['PUT',/^\/v1\/social\/posts\/[0-9a-f-]{36}\/like$/i],
+ ['DELETE',/^\/v1\/social\/posts\/[0-9a-f-]{36}(?:\/like)?$/i],
+ ['DELETE',/^\/v1\/social\/comments\/[0-9a-f-]{36}$/i],
+ ['POST',/^\/v1\/social\/blocks\/(add|remove)$/]
+];
 const MAX_BODY = 65536;
 const json = (res,status,body) => {
  res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
  res.end(JSON.stringify(body));
 };
-export function createGateway({identityUrl='http://127.0.0.1:4101',timeoutMs=10000}={}) {
- const upstream = new URL(identityUrl);
- if(!['http:','https:'].includes(upstream.protocol) || upstream.username || upstream.password || upstream.pathname !== '/' || upstream.search || upstream.hash) throw new Error('Invalid IDENTITY_URL');
+export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',timeoutMs=10000}={}) {
+ const identity=new URL(identityUrl),social=new URL(socialUrl);
+ for(const u of [identity,social])if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');
  return http.createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
   const requestId=randomUUID();
   res.setHeader('x-request-id',requestId);
   res.setHeader('x-content-type-options','nosniff');
   res.setHeader('cache-control','no-store');
   if(req.url==='/health' && req.method==='GET') return json(res,200,{status:'ok',service:'gateway'});
-  if(!routes.some(([method,path])=>method===req.method && path.test(req.url??''))) return json(res,404,{message:'Route not found'});
+  const raw=req.url??'';
+  const path=raw.split('?')[0];
+  const socialMatch=socialRoutes.some(([method,re])=>method===req.method&&re.test(path));
+  const identityMatch=routes.some(([method,re])=>method===req.method&&re.test(raw));
+  if(!socialMatch&&!identityMatch)return json(res,404,{message:'Route not found'});
+  const upstream=socialMatch?social:identity;
+  const unavailable=socialMatch?'Social service unavailable':'Identity service unavailable';
   try {
    const chunks=[];let size=0;
    for await(const chunk of req){
@@ -32,18 +48,18 @@ export function createGateway({identityUrl='http://127.0.0.1:4101',timeoutMs=100
     chunks.push(chunk);
    }
    const headers={'x-request-id':requestId};
-   for(const key of ['authorization','content-type']) if(typeof req.headers[key]==='string') headers[key]=req.headers[key];
+   for(const key of ['authorization','content-type','x-profile-id']) if(typeof req.headers[key]==='string') headers[key]=req.headers[key];
    const body=Buffer.concat(chunks);
    if(body.length && !['POST','PUT'].includes(req.method)) return json(res,400,{message:'Unexpected request body'});
    const response=await fetch(new URL(req.url,upstream),{method:req.method,headers,body:body.length?body:undefined,redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});
    if(response.status>=300 && response.status<400) return json(res,502,{message:'Unexpected upstream redirect'});
    if(response.status===204){res.writeHead(204);return res.end();}
-   if(response.status>=500) return json(res,502,{message:'Identity service unavailable'});
+   if(response.status>=500) return json(res,502,{message:unavailable});
    const data=await response.arrayBuffer();
    res.writeHead(response.status,{'content-type':response.headers.get('content-type')??'application/json'});
    res.end(Buffer.from(data));
   } catch {
-   if(!res.headersSent) json(res,503,{message:'Identity service unavailable'});
+   if(!res.headersSent) json(res,503,{message:unavailable});
    else res.end();
   }
  });

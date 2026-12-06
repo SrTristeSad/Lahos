@@ -38,6 +38,12 @@ export class IdentityService {
   if(!rows[0]) throw new NotFoundException();
   return {subject:createHmac('sha256',subjectKey).update('trust:'+rows[0].account_id).digest('hex')};
  }
+ async socialActor(auth:string|undefined,profileId:string|undefined,subjectKey:string){
+  const account=await this.account(auth);
+  const {rows}=await this.db.pool.query('SELECT p.id,p.slot,a.age_verified_at FROM profiles p JOIN accounts a ON a.id=p.account_id WHERE p.account_id=$1 AND p.deleted_at IS NULL AND (($2::uuid IS NULL AND p.slot=0) OR p.id=$2)',[account,profileId??null]);
+  if(!rows[0]) throw new NotFoundException();
+  return {profileId:rows[0].id,isPublic:rows[0].slot===0,ageVerified:!!rows[0].age_verified_at,subject:createHmac('sha256',subjectKey).update('social:'+account).digest('hex')};
+ }
  async health(){await this.db.pool.query('SELECT 1');return {status:'ok',service:'identity'};}
  private token(auth?:string){
   const match=auth?.match(/^Bearer ([a-f0-9]{64})$/);

@@ -1,0 +1,21 @@
+[Unit]
+Description=Lahos Social Service
+After=network-online.target postgresql.service lahos-identity.service lahos-trust.service
+Wants=network-online.target
+[Service]
+Type=simple
+User=lahos
+Group=lahos
+WorkingDirectory=/opt/lahos/services/social
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/lahos/social.env
+ExecStart=/usr/bin/node src/main.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+[Install]
+WantedBy=multi-user.target

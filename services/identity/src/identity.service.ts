@@ -231,12 +231,68 @@ export class IdentityService {
   const ageVerified=await this.db.tx(async c=>{
    const fresh=await c.query('SELECT age_verified_at FROM accounts WHERE id=$1 AND password_hash=$2 AND suspended_at IS NULL FOR UPDATE',[user.id,user.password_hash]);
    if(!fresh.rowCount)throw new UnauthorizedException('Invalid credentials');
+   await c.query('DELETE FROM sessions WHERE account_id=$1 AND expires_at<=now()',[user.id]);
+   // Keep the newest 19 existing sessions plus the newly issued one.
+   await c.query('DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM sessions WHERE account_id=$1 ORDER BY expires_at DESC,id DESC OFFSET 19)',[user.id]);
    await c.query("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES($1,$2,now()+interval '24 hours')",[digest(token),user.id]);
    return !!fresh.rows[0].age_verified_at;
   });
   return {accessToken:token,expiresIn:86400,ageVerified};
  }
  async logout(auth?:string){await this.db.pool.query('DELETE FROM sessions WHERE token_hash=$1',[this.token(auth)]);}
+ // Session metadata is private to the account, not the interaction profile.
+ private async lockActive(c:PoolClient,account:string,auth?:string){
+  if(!(await c.query('SELECT id FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account])).rowCount)throw new UnauthorizedException();
+  if(!(await c.query('SELECT 1 FROM sessions WHERE account_id=$1 AND token_hash=$2 AND expires_at>now()',[account,this.token(auth)])).rowCount)throw new UnauthorizedException();
+ }
+ async sessions(auth?:string){
+  const account=await this.account(auth);
+  return this.db.tx(async c=>{
+   await this.lockActive(c,account,auth);
+   const {rows}=await c.query('SELECT id,created_at,expires_at,(token_hash=$2) AS current FROM sessions WHERE account_id=$1 AND expires_at>now() ORDER BY (token_hash=$2) DESC,expires_at DESC,id DESC LIMIT 20',[account,this.token(auth)]);
+   return {items:rows.map(r=>({id:r.id,createdAt:r.created_at,expiresAt:r.expires_at,current:r.current}))};
+  });
+ }
+ async revokeSession(auth:string|undefined,id:string){
+  const account=await this.account(auth);
+  await this.db.tx(async c=>{
+   await this.lockActive(c,account,auth);
+   const result=await c.query('DELETE FROM sessions WHERE account_id=$1 AND id=$2 AND expires_at>now()',[account,id]);
+   if(!result.rowCount)throw new NotFoundException();
+  });
+ }
+ async revokeOtherSessions(auth?:string){
+  const account=await this.account(auth);
+  await this.db.tx(async c=>{
+   await this.lockActive(c,account,auth);
+   await c.query('DELETE FROM sessions WHERE account_id=$1 AND token_hash<>$2',[account,this.token(auth)]);
+  });
+ }
+ private changingPasswords=0;
+ async changePassword(auth:string|undefined,currentPassword:string,newPassword:string){
+  if(currentPassword===newPassword||newPassword.trim().length<12)throw new BadRequestException('Choose a different password');
+  const account=await this.account(auth);
+  if(this.changingPasswords>=2)throw new HttpException('Authentication busy',429);
+  this.changingPasswords++;
+  try{
+   const initial=await this.db.tx(async c=>{
+    await this.lockActive(c,account,auth);
+    const {rows}=await c.query("INSERT INTO password_change_limits(account_id,window_start,attempts) VALUES($1,now(),1) ON CONFLICT(account_id) DO UPDATE SET attempts=CASE WHEN password_change_limits.window_start<=now()-interval '15 minutes' THEN 1 ELSE LEAST(password_change_limits.attempts+1,6) END, window_start=CASE WHEN password_change_limits.window_start<=now()-interval '15 minutes' THEN now() ELSE password_change_limits.window_start END RETURNING attempts",[account]);
+    const user=await c.query('SELECT password_hash FROM accounts WHERE id=$1',[account]);
+    return {attempts:rows[0].attempts,passwordHash:user.rows[0].password_hash as string};
+   });
+   if(initial.attempts>5)throw new HttpException('Too many password change attempts',429);
+   if(!await argon2.verify(initial.passwordHash,currentPassword))throw new HttpException('Current password incorrect',403);
+   const hash=await argon2.hash(newPassword,{type:argon2.argon2id});
+   await this.db.tx(async c=>{
+    await this.lockActive(c,account,auth);
+    const result=await c.query('UPDATE accounts SET password_hash=$1 WHERE id=$2 AND password_hash=$3',[hash,account,initial.passwordHash]);
+    if(!result.rowCount)throw new ConflictException('Credentials changed');
+    await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM password_change_limits WHERE account_id=$1',[account]);
+   });
+  }finally{this.changingPasswords--;}
+ }
  async profiles(auth?:string){
   const account=await this.account(auth);
   const {rows}=await this.db.pool.query('SELECT p.id,p.slot,p.display_name,p.bio,p.bio_visible,(p.id=pr.interaction_profile_id) AS interaction_default FROM profiles p JOIN preferences pr ON pr.account_id=p.account_id WHERE p.account_id=$1 AND p.deleted_at IS NULL ORDER BY p.slot',[account]);
@@ -260,7 +316,7 @@ export class IdentityService {
   const account=await this.account(auth);
   if(!name.trim()) throw new BadRequestException('Name required');
   return this.db.tx(async c=>{
-   if(!(await c.query('SELECT id FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account])).rowCount)throw new UnauthorizedException();
+   await this.lockActive(c,account,auth);
    const {rows}=await c.query('SELECT slot FROM profiles WHERE account_id=$1 AND deleted_at IS NULL',[account]);
    const slot=[1,2].find(s=>!rows.some(r=>r.slot===s));
    if(slot===undefined) throw new ConflictException('Two alternate profiles already active');
@@ -272,7 +328,7 @@ export class IdentityService {
  async removeProfile(auth:string|undefined,id:string){
   const account=await this.account(auth);
   await this.db.tx(async c=>{
-   if(!(await c.query('SELECT id FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account])).rowCount)throw new UnauthorizedException();
+   await this.lockActive(c,account,auth);
    const {rows}=await c.query('SELECT slot FROM profiles WHERE id=$1 AND account_id=$2 AND deleted_at IS NULL',[id,account]);
    if(!rows[0]) throw new NotFoundException();
    if(rows[0].slot===0) throw new BadRequestException('Public profile cannot be deleted separately');
@@ -283,7 +339,7 @@ export class IdentityService {
  async preference(auth:string|undefined,id:string){
   const account=await this.account(auth);
   return this.db.tx(async c=>{
-   if(!(await c.query('SELECT id FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account])).rowCount)throw new UnauthorizedException();
+   await this.lockActive(c,account,auth);
    const {rowCount}=await c.query('SELECT id FROM profiles WHERE id=$1 AND account_id=$2 AND deleted_at IS NULL',[id,account]);
    if(!rowCount) throw new NotFoundException();
    await c.query('UPDATE preferences SET interaction_profile_id=$1 WHERE account_id=$2',[id,account]);

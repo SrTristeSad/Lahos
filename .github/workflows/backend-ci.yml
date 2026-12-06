@@ -47,6 +47,7 @@ jobs:
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/004_age_verification.sql
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/005_restricted_mode.sql
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/006_profile_privacy.sql
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/007_session_management.sql
       - run: node --test test/integration.mjs
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lahos_trust_test'
       - run: npm install

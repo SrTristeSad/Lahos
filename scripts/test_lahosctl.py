@@ -100,7 +100,7 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(setup_tools.valid_commit("a"*40))
         self.assertFalse(setup_tools.valid_commit("main"))
         self.assertEqual(setup_tools.owner_credentials(" Owner ","x"*16,"x"*16),("owner","x"*16))
-        for user,pw,confirm in [("x","x"*16,"x"*16"),("owner","short","short"),("owner","x"*16,"y"*16),("owner","x"*16+"\n","x"*16+"\n")]:
+        for user,pw,confirm in [("x","x"*16,"x"*16),("owner","short","short"),("owner","x"*16,"y"*16),("owner","x"*16+"\n","x"*16+"\n")]:
             with self.assertRaises(ValueError):setup_tools.owner_credentials(user,pw,confirm)
     def test_warnings_do_not_block(self):
         self.assertEqual(setup_tools.failed([{"check":"ram","blocking":False,"ok":False},

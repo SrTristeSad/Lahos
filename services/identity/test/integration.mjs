@@ -149,3 +149,38 @@ test('production refuses restricted-mode development credentials',async()=>{
   const res=await fetch('http://127.0.0.1:4192/internal/v1/restricted-mode/unlock',{method:'POST',headers:{'content-type':'application/json','x-service-key':'e'.repeat(64),authorization:'Bearer '+'a'.repeat(64)},body:JSON.stringify({password:'test-password-12345'})});assert.equal(res.status,401);
  }finally{if(prod.exitCode===null)await new Promise(r=>{prod.once('exit',r);prod.kill();});}
 });
+
+test('sessions are account scoped and password changes revoke every token',async()=>{
+ const password='synthetic-current-password-123',next='synthetic-new-password-123';
+ const email=randomUUID()+'@example.test',otherEmail=randomUUID()+'@example.test';
+ for(const e of [email,otherEmail])assert.equal((await call('POST','/auth/register',{email:e,password,displayName:'Session fixture'})).status,201);
+ const login=async(e,p=password)=>(await call('POST','/auth/login',{email:e,password:p})).data.accessToken;
+ const a=await login(email),b=await login(email),other=await login(otherEmail);
+ const list=await call('GET','/auth/sessions',null,a);assert.equal(list.status,200);
+ assert.equal(list.data.items.length,2);assert.equal(list.data.items[0].current,true);
+ for(const row of list.data.items){
+  assert.deepEqual(Object.keys(row).sort(),['createdAt','current','expiresAt','id']);
+  assert.ok(Date.parse(row.createdAt)>0);
+ }
+ const victim=list.data.items.find(x=>!x.current).id;
+ assert.equal((await call('DELETE','/auth/sessions/'+victim,null,other)).status,404);
+ assert.equal((await call('DELETE','/auth/sessions/'+victim,null,a)).status,204);
+ assert.equal((await call('GET','/profiles',null,b)).status,401);
+ const c=await login(email);
+ assert.equal((await call('POST','/auth/sessions/revoke-others',null,a)).status,204);
+ assert.equal((await call('GET','/profiles',null,c)).status,401);
+ assert.equal((await call('GET','/profiles',null,a)).status,200);
+ const d=await login(email);
+ assert.equal((await call('PUT','/auth/password',{currentPassword:'incorrect-password',newPassword:next},a)).status,403);
+ assert.equal((await call('GET','/profiles',null,a)).status,200);
+ assert.equal((await call('PUT','/auth/password',{currentPassword:password,newPassword:password},a)).status,400);
+ assert.equal((await call('PUT','/auth/password',{currentPassword:password,newPassword:next},a)).status,204);
+ for(const token of [a,d])assert.equal((await call('GET','/profiles',null,token)).status,401);
+ assert.equal((await call('GET','/profiles',null,other)).status,200);
+ assert.equal((await call('POST','/auth/login',{email,password})).status,401);
+ const fresh=await login(email,next);assert.ok(fresh);
+ assert.equal((await call('GET','/age-verification',null,fresh)).data.ageVerified,false);
+ const current=(await call('GET','/auth/sessions',null,fresh)).data.items[0];
+ assert.equal((await call('DELETE','/auth/sessions/'+current.id,null,fresh)).status,204);
+ assert.equal((await call('GET','/profiles',null,fresh)).status,401);
+});

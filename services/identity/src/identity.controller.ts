@@ -5,6 +5,10 @@ class Credentials {
  @IsEmail() @Length(3,254) email!: string;
  @IsString() @Length(12,128) password!: string;
 }
+class PasswordChange {
+ @IsString() @Length(12,128) currentPassword!:string;
+ @IsString() @Length(12,128) newPassword!:string;
+}
 class Registration extends Credentials {
  @IsString() @Length(1,80) displayName!: string;
 }
@@ -24,6 +28,10 @@ export class IdentityController {
  @Post('auth/register') register(@Body() body:Registration){return this.service.register(body.email,body.password,body.displayName);}
  @Post('auth/login') @HttpCode(200) login(@Body() body:Credentials){return this.service.login(body.email,body.password);}
  @Post('auth/logout') @HttpCode(204) logout(@Headers('authorization') auth?:string){return this.service.logout(auth);}
+ @Get('auth/sessions') sessions(@Headers('authorization') auth?:string){return this.service.sessions(auth);}
+ @Delete('auth/sessions/:id') @HttpCode(204) revokeSession(@Param('id',ParseUUIDPipe) id:string,@Headers('authorization') auth?:string){return this.service.revokeSession(auth,id);}
+ @Post('auth/sessions/revoke-others') @HttpCode(204) revokeOthers(@Headers('authorization') auth?:string){return this.service.revokeOtherSessions(auth);}
+ @Put('auth/password') @HttpCode(204) changePassword(@Body() body:PasswordChange,@Headers('authorization') auth?:string){return this.service.changePassword(auth,body.currentPassword,body.newPassword);}
  @Get('age-verification') ageStatus(@Headers('authorization') auth?:string){return this.service.ageStatus(auth);}
  @Post('age-verification/request') @HttpCode(200)
  ageRequest(@Body() body:unknown,@Headers('authorization') auth?:string){

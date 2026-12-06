@@ -1,4 +1,5 @@
 import express from 'express';
+import {installReports} from './reports.mjs';
 import { timingSafeEqual } from 'node:crypto';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hex=/^[0-9a-f]{64}$/;
@@ -10,7 +11,7 @@ function input(body,fields){
  if(!body || typeof body!=='object' || Array.isArray(body) || Object.keys(body).length!==fields.length || fields.some(f=>typeof body[f]!=='string'||!uuid.test(body[f]))) throw new ApiError(400,'Invalid request');
  return body;
 }
-export function createTrust({pool,identityUrl,identityKey,callerKeys}){
+export function createTrust({pool,identityUrl,identityKey,callerKeys,adminKey}){
  const base=new URL(identityUrl);
  if(!['http:','https:'].includes(base.protocol)||base.username||base.password||base.pathname!=='/'||base.search||base.hash||!hex.test(identityKey??'')) throw new Error('Invalid Identity configuration');
  const app=express();
@@ -18,6 +19,8 @@ export function createTrust({pool,identityUrl,identityKey,callerKeys}){
  app.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
  app.get('/health',async(req,res)=>{await pool.query('SELECT 1');res.json({status:'ok',service:'trust'});});
  app.use('/internal/v1',(req,res,next)=>{
+  // Administrative credential is scoped strictly to the report queue.
+  if(req.path==='/reports/admin'||/^\/reports\/admin\/[0-9a-f-]{36}\/decision$/i.test(req.path))return next();
   const caller=req.get('x-service-name');
   if(!['social','messenger','channels'].includes(caller)||!validKey(req.get('x-service-key'),callerKeys[caller])) return res.status(401).json({message:'Unauthorized service'});
   req.caller=caller;next();
@@ -84,6 +87,7 @@ export function createTrust({pool,identityUrl,identityKey,callerKeys}){
   const {rows}=await pool.query('SELECT EXISTS(SELECT 1 FROM resource_bans WHERE resource_type=$1 AND resource_id=$2 AND subject=$3) AS restricted',[type,resourceId,a]);
   res.json({restricted:rows[0].restricted});
  });
+ installReports(app,{pool,actor,uuid,ApiError,validKey,adminKey});
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{
   if(res.headersSent)return next(err);

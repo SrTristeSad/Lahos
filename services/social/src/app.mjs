@@ -127,6 +127,31 @@ export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,all
    res.sendStatus(204);
   });
  }
+
+ async function submitReport(a,body,targetType,targetId,containerId,evidenceText){
+  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1||!['spam','harassment','illegal','nonconsensual','underage','other'].includes(body.category))throw new ApiError(400,'Invalid report category');
+  let response;
+  try{response=await fetch(new URL('/internal/v1/reports/submit',trust),{method:'POST',headers:{authorization:a.auth,'content-type':'application/json','x-service-name':'social','x-service-key':trustKey},body:JSON.stringify({actorProfileId:a.profileId,targetType,targetId,containerId,category:body.category,evidenceText:String(evidenceText??'').slice(0,5000)}),redirect:'error',signal:AbortSignal.timeout(5000)});}catch{throw new ApiError(503,'Trust unavailable');}
+  if([400,401,403,404,429].includes(response.status))throw new ApiError(response.status,'Report unavailable');
+  if(response.status!==204)throw new ApiError(503,'Trust unavailable');
+ }
+
+ app.post('/v1/social/profiles/:id/report',async(req,res)=>{
+  const a=await actor(req),target=id(req.params.id);
+  await call(identity,'/internal/v1/public-target',identityKey,a.auth,{profileId:target});
+  if(await blocked(a,target))throw new ApiError(404,'Not found');
+  await submitReport(a,req.body,'profile',target,null,'');res.sendStatus(202);
+ });
+ app.post('/v1/social/posts/:id/report',async(req,res)=>{
+  const a=await actor(req),p=await postFor(a,req.params.id);
+  await submitReport(a,req.body,'post',p.id,null,p.body);res.sendStatus(202);
+ });
+ app.post('/v1/social/posts/:id/comments/:commentId/report',async(req,res)=>{
+  const a=await actor(req),p=await postFor(a,req.params.id);
+  const {rows}=await pool.query('SELECT * FROM comments WHERE id=$1 AND post_id=$2 AND deleted_at IS NULL',[id(req.params.commentId),p.id]);
+  if(!rows[0]||await blocked(a,rows[0].author_profile_id))throw new ApiError(404,'Not found');
+  await submitReport(a,req.body,'post_comment',rows[0].id,p.id,rows[0].body);res.sendStatus(202);
+ });
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{
   if(res.headersSent)return next(err);

@@ -212,6 +212,31 @@ export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,a
   if(!rows[0])throw new ApiError(404,'Comment unavailable');
   await call(trust,'bans/'+req.params.action,trustKey,a.auth,{actorProfileId:a.profileId,targetProfileId:rows[0].profile_id,resourceId:c.id});res.sendStatus(204);
  });
+
+ async function submitReport(a,body,targetType,targetId,containerId,evidenceText){
+  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1||!['spam','harassment','illegal','nonconsensual','underage','other'].includes(body.category))throw new ApiError(400,'Invalid report category');
+  let response;
+  try{response=await fetch(new URL('/internal/v1/reports/submit',trust),{method:'POST',headers:{authorization:a.auth,'content-type':'application/json','x-service-name':'channels','x-service-key':trustKey},body:JSON.stringify({actorProfileId:a.profileId,targetType,targetId,containerId,category:body.category,evidenceText:String(evidenceText??'').slice(0,5000)}),redirect:'error',signal:AbortSignal.timeout(5000)});}catch{throw new ApiError(503,'Trust unavailable');}
+  if([400,401,403,404,429].includes(response.status))throw new ApiError(response.status,'Report unavailable');
+  if(response.status!==204)throw new ApiError(503,'Trust unavailable');
+ }
+
+ app.post(base+'/:channelId/report',async(req,res)=>{
+  const a=await actor(req),c=await channel(a,req.params.channelId);
+  await submitReport(a,req.body,'channel',c.id,null,c.name);res.sendStatus(202);
+ });
+ app.post(base+'/:channelId/entries/:entryId/report',async(req,res)=>{
+  const a=await actor(req),c=await channel(a,req.params.channelId),en=await entry(a,c,req.params.entryId);
+  if(en.asset_id&&!allowChannelMedia)throw new ApiError(404,'Entry unavailable');
+  await submitReport(a,req.body,'channel_entry',en.id,c.id,en.title+'\n'+en.body);res.sendStatus(202);
+ });
+ app.post(base+'/:channelId/entries/:entryId/comments/:commentId/report',async(req,res)=>{
+  const a=await actor(req),c=await channel(a,req.params.channelId),en=await entry(a,c,req.params.entryId);
+  if(en.asset_id&&!allowChannelMedia)throw new ApiError(404,'Entry unavailable');
+  const {rows}=await pool.query('SELECT * FROM entry_comments WHERE id=$1 AND entry_id=$2 AND deleted_at IS NULL',[id(req.params.commentId),en.id]);
+  if(!rows[0]||await blocked(a,rows[0].profile_id))throw new ApiError(404,'Comment unavailable');
+  await submitReport(a,req.body,'channel_comment',rows[0].id,en.id,rows[0].body);res.sendStatus(202);
+ });
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{if(res.headersSent)return next(err);if(err instanceof ApiError)return res.status(err.status).json({message:err.message});if(err.type==='entity.too.large')return res.status(413).json({message:'Request too large'});if(err.type==='entity.parse.failed')return res.status(400).json({message:'Invalid JSON'});res.status(503).json({message:'Channels unavailable'});});
  return app;

@@ -11,11 +11,12 @@ test('separate admin auth, roles, audit and revocation',async()=>{
  const pool=new Pool({connectionString:process.env.ADMIN_DATABASE_URL});
  const owner=await bootstrapOwner(pool,'owner','test-owner-password-123');
  await assert.rejects(bootstrapOwner(pool,'another','test-owner-password-123'),e=>e.status===409);
- const identity='http://127.0.0.1:4201',key='d'.repeat(64);
- const child=spawn(process.execPath,['../identity/dist/main.js'],{env:{...process.env,HOST:'127.0.0.1',PORT:'4201',SERVICE_KEY_ADMIN:key,SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MESSENGER:'c'.repeat(64)},stdio:'inherit'});
- const app=await createAdmin({pool,identityUrl:identity,identityKey:key}),server=app.listen(0,'127.0.0.1');await once(server,'listening');
+ const identity='http://127.0.0.1:4201',trust='http://127.0.0.1:4202',socialUrl='http://127.0.0.1:4203',key='d'.repeat(64);
+ const child=spawn(process.execPath,['../identity/dist/main.js'],{env:{...process.env,HOST:'127.0.0.1',PORT:'4201',SERVICE_KEY_ADMIN:key,SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MESSENGER:'c'.repeat(64),SERVICE_KEY_TRUST:'a'.repeat(64),SERVICE_KEY_SOCIAL:'f'.repeat(64)},stdio:'inherit'});
+ const children=[child];
+ const app=await createAdmin({pool,identityUrl:identity,identityKey:key,trustUrl:trust,reportKey:'9'.repeat(64)}),server=app.listen(0,'127.0.0.1');await once(server,'listening');
  const base='http://127.0.0.1:'+server.address().port;
- const gateway=createGateway();gateway.listen(0,'127.0.0.1');await once(gateway,'listening');
+ const gateway=createGateway({identityUrl:identity,socialUrl});gateway.listen(0,'127.0.0.1');await once(gateway,'listening');
  async function call(method,path,body,token){
   const response=await fetch(base+'/admin/v1'+path,{method,headers:{...(body?{'content-type':'application/json'}:{}),...(token?{authorization:'Bearer '+token}:{})},body:body?JSON.stringify(body):undefined});
   return {status:response.status,data:response.status===204?null:await response.json()};
@@ -24,6 +25,13 @@ test('separate admin auth, roles, audit and revocation',async()=>{
   let healthy=false;
   for(let i=0;i<100;i++){if(child.exitCode!==null)throw new Error('Identity exited');try{if((await fetch(identity+'/v1/health')).ok){healthy=true;break;}}catch{}await new Promise(r=>setTimeout(r,150));}
   assert.ok(healthy);
+  async function start(file,env,health){
+   const c=spawn(process.execPath,[file],{env:{...process.env,...env},stdio:'inherit'});children.push(c);
+   for(let i=0;i<100;i++){if(c.exitCode!==null)throw new Error('Service exited');try{if((await fetch(health)).ok)return;}catch{}await new Promise(r=>setTimeout(r,150));}
+   throw new Error('Startup timeout');
+  }
+  await start('../trust/src/main.mjs',{PORT:'4202',HOST:'127.0.0.1',DATABASE_URL:process.env.TRUST_DATABASE_URL,IDENTITY_URL:identity,IDENTITY_TRUST_KEY:'a'.repeat(64),CALLER_KEY_SOCIAL:'8'.repeat(64),ADMIN_REPORTS_KEY:'9'.repeat(64)},trust+'/health');
+  await start('../social/src/main.mjs',{PORT:'4203',HOST:'127.0.0.1',DATABASE_URL:process.env.SOCIAL_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,IDENTITY_SOCIAL_KEY:'f'.repeat(64),TRUST_SOCIAL_KEY:'8'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true'},socialUrl+'/health');
   assert.equal((await call('GET','/me',null,'a'.repeat(64))).status,401);
   assert.equal((await fetch('http://127.0.0.1:'+gateway.address().port+'/admin/v1/me')).status,404);
   assert.equal((await call('POST','/auth/login',{username:'owner',password:'incorrect-password-123'})).status,401);
@@ -39,6 +47,34 @@ test('separate admin auth, roles, audit and revocation',async()=>{
   assert.equal((await call('GET','/administrators',null,mt)).status,403);
   assert.equal((await call('GET','/audit',null,mt)).status,403);
   assert.equal((await call('GET','/audit',null,at)).status,200);
+  const reporterEmail=randomUUID()+'@example.test',reportedEmail=randomUUID()+'@example.test',reportPassword='test-report-password-123';
+  async function api(base,method,path,body,token,profile){
+   const r=await fetch(base+path,{method,headers:{...(body?{'content-type':'application/json'}:{}),...(token?{authorization:'Bearer '+token}:{}),...(profile?{'x-profile-id':profile}:{})},body:body?JSON.stringify(body):undefined});
+   return {status:r.status,data:r.status===204||r.status===202?null:await r.json()};
+  }
+  async function makeUser(email){
+   const reg=await api(identity,'POST','/v1/auth/register',{email,password:reportPassword,displayName:'Synthetic'});assert.equal(reg.status,201);
+   const log=await api(identity,'POST','/v1/auth/login',{email,password:reportPassword});assert.equal(log.status,200);return {id:reg.data.profileId,token:log.data.accessToken};
+  }
+  const reporter=await makeUser(reporterEmail),reported=await makeUser(reportedEmail);
+  const aliasReport=await api(identity,'POST','/v1/profiles',{displayName:'Report alias'},reporter.token);assert.equal(aliasReport.status,201);
+  const publicBase='http://127.0.0.1:'+gateway.address().port;
+  const post=await api(publicBase,'POST','/v1/social/posts',{text:'Synthetic reported text'},reported.token,reported.id);assert.equal(post.status,201);
+  const path='/v1/social/posts/'+post.data.id+'/report';
+  assert.equal((await api(publicBase,'POST',path,{category:'spam'},reporter.token,reporter.id)).status,202);
+  assert.equal((await api(publicBase,'POST',path,{category:'other'},reporter.token,aliasReport.data.id)).status,202);
+  assert.equal((await api(publicBase,'POST','/v1/social/posts/'+randomUUID()+'/report',{category:'spam'},reporter.token,reporter.id)).status,404);
+  assert.equal((await call('GET','/reports',null,at)).status,403);
+  const queue=await call('GET','/reports',null,mt);assert.equal(queue.status,200);
+  const records=queue.data.items.filter(x=>x.targetId===post.data.id);assert.equal(records.length,1);
+  const report=records[0];assert.equal(report.evidenceText,'Synthetic reported text');assert.ok(!('reporter_subject' in report)&&!('reporterProfileId' in report));
+  const review='/reports/'+report.id+'/decision',decision={decision:'escalated',note:'Synthetic review decision'};
+  assert.equal((await call('POST',review,decision,at)).status,403);
+  assert.equal((await call('POST',review,decision,mt)).status,200);
+  assert.equal((await call('POST',review,decision,mt)).status,200);
+  assert.equal((await call('POST',review,{decision:'dismissed',note:'Conflicting decision'},mt)).status,409);
+  const auditReports=await call('GET','/reports?state=escalated',null,at);assert.equal(auditReports.status,200);assert.ok(auditReports.data.items.some(x=>x.id===report.id&&!('evidenceText' in x)));
+  assert.equal((await api(publicBase,'GET','/v1/social/posts/'+post.data.id,null,reported.token,reported.id)).status,200);
   assert.equal((await call('PUT','/administrators/'+owner.id+'/disable',null,token)).status,400);
   assert.equal((await call('PUT','/administrators/'+mod.data.id+'/disable',null,token)).status,204);
   assert.equal((await call('GET','/me',null,mt)).status,401);
@@ -78,6 +114,6 @@ test('separate admin auth, roles, audit and revocation',async()=>{
   assert.equal((await call('POST','/auth/login',{username:'owner',password:'test-owner-password-123'})).status,429);
  }finally{
   await Promise.all([server,gateway].map(s=>new Promise(r=>s.close(r))));await pool.end();
-  if(child.exitCode===null)await new Promise(r=>{child.once('exit',r);child.kill();});
+  await Promise.all(children.map(c=>c.exitCode!==null?Promise.resolve():new Promise(r=>{c.once('exit',r);c.kill();})));
  }
 });

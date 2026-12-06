@@ -12,6 +12,7 @@ const routes = [
  ['PUT', /^\/v1\/preferences\/interaction-profile$/]
 ];
 const socialRoutes=[
+ ['POST',/^\/v1\/social\/(?:profiles\/[0-9a-f-]{36}|posts\/[0-9a-f-]{36}(?:\/comments\/[0-9a-f-]{36})?)\/report$/i],
  ['GET',/^\/v1\/social\/(feed|following-feed)$/],
  ['PUT',/^\/v1\/social\/follows\/[0-9a-f-]{36}$/i],
  ['DELETE',/^\/v1\/social\/follows\/[0-9a-f-]{36}$/i],
@@ -24,6 +25,7 @@ const socialRoutes=[
  ['POST',/^\/v1\/social\/blocks\/(add|remove)$/]
 ];
 const messengerRoutes=[
+ ['POST',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/messages\/[0-9a-f-]{36}\/report$/i],
  ['POST',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/media-messages$/i],
  ['GET',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/gallery$/i],
  ['GET',/^\/v1\/messenger\/direct$/],
@@ -46,6 +48,7 @@ const messengerRoutes=[
  ['DELETE',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/messages\/[0-9a-f-]{36}\/like$/i]
 ];
 const channelRoutes=[
+ ['POST',/^\/v1\/channels\/[0-9a-f-]{36}(?:\/entries\/[0-9a-f-]{36}(?:\/comments\/[0-9a-f-]{36})?)?\/report$/i],
  ['GET',/^\/v1\/shorts\/feed$/],
  ['PUT',/^\/v1\/channels\/[0-9a-f-]{36}\/entries\/[0-9a-f-]{36}\/publish-media$/i],
  ['GET',/^\/v1\/channels$/],

@@ -52,6 +52,10 @@ jobs:
         working-directory: services/trust
         env:
           TRUST_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_trust_test
+      - run: psql "$TRUST_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_reports.sql
+        working-directory: services/trust
+        env:
+          TRUST_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_trust_test
       - run: npm test
         working-directory: services/trust
         env:
@@ -166,6 +170,8 @@ jobs:
         working-directory: services/admin
         env:
           ADMIN_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_admin_test
+          TRUST_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_trust_test
+          SOCIAL_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_social_test
   discovery-test:
     runs-on: ubuntu-latest
     defaults:

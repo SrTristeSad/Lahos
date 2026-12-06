@@ -13,3 +13,7 @@ API administrativa independente em `services/admin`, porta local 4109, não expo
 ## Modo restrito
 
 O Identity possui uma base de autorização temporária separada da sessão comum (migração 005). Apenas testes sintéticos internos, desabilitada em produção. Não há conteúdo restrito disponível, classificação integrada ou aplicativo completo. Consulte `services/identity/README.md`.
+
+## Instalação e gerenciamento
+
+O utilitário nativo `scripts/lahosctl.py` organiza instalação inicial, configuração de credenciais, bancos, migrações, unidades systemd, status e logs. Veja [o guia LahosCTL](docs/lahosctl.md). Não exige Docker. Ainda não suporta atualização automática nem backup integrado.

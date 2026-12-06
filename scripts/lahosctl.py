@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Local Linux installation and operations for Lahos. No Docker."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import io
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+ROOT = Path("/opt/lahos")
+CONFIG = Path("/etc/lahos")
+UNITS = Path("/etc/systemd/system")
+SERVICES = ("identity", "trust", "social", "messenger", "channels", "media",
+            "discovery", "notifications", "admin", "gateway")
+DATABASES = tuple(s for s in SERVICES if s not in ("discovery", "gateway"))
+START_ORDER = ("identity", "trust", "media", "media-worker", "social", "messenger",
+               "channels", "discovery", "notifications", "admin", "gateway")
+PORTS = {s: 4101+i for i, s in enumerate(SERVICES[:-1])}
+PORTS["gateway"] = 4100
+HEALTH = {"identity": "/v1/health"}
+HEX = re.compile(r"[a-f0-9]{64}")
+MIGRATION = re.compile(r"[0-9]{3}_[a-z0-9_]+\.sql")
+# Each credential has a single source; matching endpoints receive the same key.
+LINKS = [
+    [("identity", "SUBJECT_KEY")],
+    *[[("identity", "SERVICE_KEY_"+s.upper()), (s, "IDENTITY_"+s.upper()+"_KEY")]
+      for s in ("trust", "social", "messenger", "channels", "media", "notifications", "admin")],
+    *[[("trust", "CALLER_KEY_"+s.upper()), (s, "TRUST_"+s.upper()+"_KEY")]
+      for s in ("social", "messenger", "channels")],
+    [("media", "CHANNELS_MEDIA_KEY"), ("channels", "CHANNELS_MEDIA_KEY")],
+    [("media", "MESSENGER_MEDIA_KEY"), ("messenger", "MESSENGER_MEDIA_KEY")],
+    [("messenger", "MESSENGER_NOTIFICATIONS_KEY"), ("notifications", "MESSENGER_NOTIFICATIONS_KEY")],
+    [("messenger", "NOTIFICATIONS_MESSENGER_KEY"), ("notifications", "NOTIFICATIONS_MESSENGER_KEY")],
+    [("trust", "ADMIN_REPORTS_KEY"), ("admin", "ADMIN_REPORTS_KEY")],
+    *[[("admin", s.upper()+"_MODERATION_KEY"), (s, "ADMIN_MODERATION_KEY")]
+      for s in ("social", "channels", "messenger")],
+]
+
+class Failure(Exception):
+    pass
+
+def run(args, **kwargs):
+    return subprocess.run([str(x) for x in args], check=True, **kwargs)
+
+def require_root():
+    if os.geteuid() != 0:
+        raise Failure("Execute com sudo.")
+
+def require_tools():
+    for name in ("git", "npm", "psql", "runuser", "useradd", "systemctl", "ffmpeg", "ffprobe"):
+        if not shutil.which(name):
+            raise Failure("Dependencia ausente: "+name)
+    node = Path("/usr/bin/node")
+    if not node.is_file() or int(run([node, "-p", "process.versions.node.split('.')[0]"], capture_output=True, text=True).stdout.strip()) < 22:
+        raise Failure("Instale Node.js 22+ em /usr/bin/node antes de continuar.")
+
+def service_user(service):
+    return "lahos_"+("media" if service=="media-worker" else service)
+
+def ensure_user(name):
+    try:
+        p = pwd.getpwnam(name)
+    except KeyError:
+        run(["useradd", "--system", "--user-group", "--no-create-home",
+             "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", name])
+        p = pwd.getpwnam(name)
+    if p.pw_uid == 0 or p.pw_shell not in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"):
+        raise Failure("Usuario de sistema inseguro: "+name)
+    return p
+
+def read_env(path):
+    result = {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key) or key in result or any(c.isspace() for c in value):
+            raise Failure("Formato de ambiente invalido: "+str(path))
+        result[key] = value
+    return result
+
+def make_config(source):
+    envs = {s: read_env(source/"services"/s/".env.example") for s in SERVICES}
+    for s, env in envs.items():
+        env["HOST"] = "127.0.0.1"
+        env["PORT"] = str(PORTS[s])
+        env["NODE_ENV"] = "production"
+        for key in list(env):
+            if key.startswith("ALLOW_"):
+                env[key] = "false"
+        if s in DATABASES:
+            env["DATABASE_URL"] = "postgresql://lahos_"+s+":"+secrets.token_hex(32)+"@127.0.0.1:5432/lahos_"+s
+    for link in LINKS:
+        key = secrets.token_hex(32)
+        for s, name in link:
+            envs[s][name] = key
+    return envs
+
+def configure():
+    if CONFIG.exists():
+        # Never silently rotate or fill a partially written configuration.
+        load_config()
+        print("Configuracao existente preservada.")
+        return
+    envs = make_config(ROOT)
+    with tempfile.TemporaryDirectory(prefix=".lahos-config-", dir=CONFIG.parent) as d:
+        temp = Path(d)/"config"
+        temp.mkdir(mode=0o700)
+        for s, env in envs.items():
+            path = temp/(s+".env")
+            with path.open("x") as file:
+                file.write("".join(k+"="+v+"\n" for k,v in sorted(env.items())))
+            path.chmod(0o600)
+        temp.rename(CONFIG)
+    print("Configuracao criada em /etc/lahos (root somente).")
+
+def load_config():
+    if CONFIG.is_symlink() or not CONFIG.is_dir() or CONFIG.stat().st_uid!=0 or CONFIG.stat().st_mode & 0o077:
+        raise Failure("Diretorio de configuracao deve pertencer a root, modo 0700.")
+    envs={}
+    for s in SERVICES:
+        path=CONFIG/(s+".env")
+        if path.is_symlink() or not path.is_file() or path.stat().st_uid!=0 or path.stat().st_mode & 0o077:
+            raise Failure("Arquivo ausente ou inseguro: "+str(path))
+        envs[s]=read_env(path)
+        if envs[s].get("HOST")!="127.0.0.1" or envs[s].get("PORT")!=str(PORTS[s]) or envs[s].get("NODE_ENV")!="production" or any(v!="false" for k,v in envs[s].items() if k.startswith("ALLOW_")):
+            raise Failure("Configuracao fora do perfil local seguro: "+s)
+    for link in LINKS:
+        values=[envs[s].get(k,"") for s,k in link]
+        if not HEX.fullmatch(values[0]) or len(set(values))!=1:
+            raise Failure("Credencial interna ausente ou divergente: "+link[0][1])
+    for s in DATABASES:
+        db_password(s,envs[s])
+    return envs
+
+def db_password(s, env):
+    match=re.fullmatch(r"postgresql://lahos_"+s+r":([a-f0-9]{64})@127\.0\.0\.1:5432/lahos_"+s,env.get("DATABASE_URL",""))
+    if not match:
+        raise Failure("URL do banco fora do formato gerenciado: "+s)
+    return match.group(1)
+
+def pg_admin(sql):
+    return run(["runuser","-u","postgres","--","psql","-X","-qAt","-v","ON_ERROR_STOP=1","-d","postgres"],
+               input=sql,text=True,capture_output=True).stdout.strip()
+
+def db_query(s, env, sql):
+    # Credentials are passed only to the child process environment, never argv.
+    child_env={"PATH":"/usr/bin:/bin","PGPASSWORD":db_password(s,env),"PGCONNECT_TIMEOUT":"5"}
+    try:
+        return run(["psql","-X","-qAt","-v","ON_ERROR_STOP=1","-h","127.0.0.1","-p","5432","-U","lahos_"+s,"-d","lahos_"+s],
+                   env=child_env,input=sql,text=True,capture_output=True).stdout.strip()
+    except subprocess.CalledProcessError as exc:
+        # Do not print raw diagnostics that might contain data or credentials.
+        raise Failure("Falha SQL em "+s+"; verifique PostgreSQL e migracoes.") from exc
+
+def databases():
+    envs=load_config()
+    run(["systemctl","start","postgresql.service"])
+    for s in DATABASES:
+        name="lahos_"+s
+        role=pg_admin("SELECT rolname FROM pg_roles WHERE rolname='"+name+"';")
+        if not role:
+            pg_admin("CREATE ROLE "+name+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '"+db_password(s,envs[s])+"';")
+        else:
+            safe=pg_admin("SELECT (rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls)::int FROM pg_roles WHERE rolname='"+name+"';")
+            if safe!="1":raise Failure("Papel PostgreSQL inseguro: "+name)
+        owner=pg_admin("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='"+name+"';")
+        if not owner:
+            pg_admin("CREATE DATABASE "+name+" OWNER "+name+";")
+        elif owner!=name:
+            raise Failure("Banco existente pertence a outro papel: "+name)
+        pg_admin("REVOKE CONNECT,TEMPORARY ON DATABASE "+name+" FROM PUBLIC;")
+        if db_query(s,envs[s],"SELECT current_user;")!=name:
+            raise Failure("Credenciais de banco divergentes: "+s)
+        print("Banco pronto: "+name)
+
+def migration_body(text):
+    # All retained migrations use an explicit outer BEGIN/COMMIT. Remove
+    # exactly that wrapper so the migration and ledger row commit together.
+    match=re.fullmatch(r"\s*BEGIN;\s*(.*?)\s*COMMIT;\s*",text,re.S|re.I)
+    if not match:
+        raise Failure("Migracao sem transacao externa padronizada.")
+    return match.group(1)
+
+def migrate():
+    envs=load_config()
+    # Only operate offline: migrations must not race running workers.
+    for unit in START_ORDER:
+        result=subprocess.run(["systemctl","is-active","--quiet","lahos-"+unit+".service"])
+        if result.returncode==0:
+            raise Failure("Pare a Lahos antes de migrar.")
+    for s in DATABASES:
+        env=envs[s]
+        exists=db_query(s,env,"SELECT to_regclass('public.lahos_schema_migrations') IS NOT NULL;")
+        if exists=="f":
+            count=db_query(s,env,"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S','f');")
+            if count!="0":raise Failure("Banco existente sem historico de migracoes: "+s+". Nao sera adotado automaticamente.")
+            db_query(s,env,"CREATE TABLE lahos_schema_migrations (filename text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());")
+        files=sorted((ROOT/"services"/s/"migrations").glob("*.sql"))
+        seen={}
+        for path in files:
+            if not MIGRATION.fullmatch(path.name) or path.is_symlink():
+                raise Failure("Nome de migracao invalido: "+str(path))
+            seen[path.name]=hashlib.sha256(path.read_bytes()).hexdigest()
+        applied=db_query(s,env,"SELECT filename||' '||sha256 FROM lahos_schema_migrations ORDER BY filename;")
+        rows=dict(line.split(" ",1) for line in applied.splitlines() if line)
+        for filename,sha in rows.items():
+            if seen.get(filename)!=sha:raise Failure("Migracao aplicada ausente ou alterada: "+s+"/"+filename)
+        # Refuse a historical gap; append-only migration sequence.
+        if list(rows)!=list(seen)[:len(rows)]:raise Failure("Historico de migracoes fora de ordem: "+s)
+        for path in files:
+            if path.name in rows:continue
+            body=migration_body(path.read_text())
+            sql="BEGIN;\nSELECT pg_advisory_xact_lock(4101999);\n"+body+"\nINSERT INTO lahos_schema_migrations(filename,sha256) VALUES('"+path.name+"','"+seen[path.name]+"');\nCOMMIT;\n"
+            db_query(s,env,sql)
+            print("Aplicada: "+s+"/"+path.name)
+
+def install(source):
+    require_tools()
+    if ROOT.exists():
+        raise Failure("/opt/lahos ja existe; atualizacao automatica ainda nao suportada.")
+    for s in SERVICES:
+        ensure_user(service_user(s))
+    build=ensure_user("lahos_build")
+    # Install only tracked files from the chosen trusted commit, never local .env.
+    data=run(["git","-c","safe.directory="+str(source),"-C",source,"archive","--format=tar","HEAD","services","infrastructure","scripts","docs","README.md"],capture_output=True).stdout
+    with tempfile.TemporaryDirectory(prefix=".lahos-install-",dir=ROOT.parent) as d:
+        stage=Path(d)/"release"
+        stage.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            for member in archive.getmembers():
+                if not (member.isfile() or member.isdir()) or Path(member.name).is_absolute() or ".." in Path(member.name).parts:
+                    raise Failure("Arquivo nao permitido no pacote Git.")
+            archive.extractall(stage,filter="data")
+        # The build account can access the stage but not protected configuration.
+        os.chmod(d,0o711)
+        for path in [stage,*stage.rglob("*")]:
+            os.chown(path,build.pw_uid,build.pw_gid,follow_symlinks=False)
+        cache=stage/".npm-cache"
+        cache.mkdir();os.chown(cache,build.pw_uid,build.pw_gid)
+        for s in SERVICES:
+            cwd=stage/"services"/s
+            run(["runuser","-u","lahos_build","--","env","HOME="+str(stage),"npm_config_cache="+str(cache),"npm","install","--no-audit","--no-fund"],cwd=cwd)
+            if s=="identity":
+                run(["runuser","-u","lahos_build","--","env","HOME="+str(stage),"npm_config_cache="+str(cache),"npm","run","build"],cwd=cwd)
+        shutil.rmtree(cache)
+        # Runtime service users cannot modify installed code. Do not follow
+        # node_modules symlinks when changing ownership/permissions.
+        for path in [stage,*stage.rglob("*")]:
+            os.chown(path,0,0,follow_symlinks=False)
+            if not path.is_symlink():
+                path.chmod((stat.S_IMODE(path.stat().st_mode)&~0o022)| (0o755 if path.is_dir() else 0o444))
+        stage.rename(ROOT)
+    print("Codigo instalado em /opt/lahos. Execute configure, databases, migrate e units.")
+
+def units():
+    load_config()
+    for service in START_ORDER:
+        name=service_user(service)
+        ensure_user(name)
+        content=(ROOT/"infrastructure"/"systemd"/("lahos-"+service+".service")).read_text()
+        content=content.replace("User=lahos\n","User="+name+"\n").replace("Group=lahos\n","Group="+name+"\n")
+        path=UNITS/("lahos-"+service+".service")
+        if path.is_symlink():raise Failure("Unidade simbolica inesperada: "+str(path))
+        fd,temp=tempfile.mkstemp(dir=UNITS,prefix=".lahos-unit-")
+        try:
+            with os.fdopen(fd,"w") as file:file.write(content)
+            os.chmod(temp,0o644);os.replace(temp,path)
+        finally:
+            if os.path.exists(temp):os.unlink(temp)
+    run(["systemctl","daemon-reload"])
+    print("Unidades instaladas. Ainda nao iniciadas nem habilitadas.")
+
+def unit_names(order=START_ORDER):
+    return ["lahos-"+s+".service" for s in order]
+
+def lifecycle(command):
+    if command=="start":
+        load_config()
+        for unit in unit_names():run(["systemctl","start",unit])
+    elif command=="stop":
+        # One stop transaction prevents new incoming requests first.
+        for unit in unit_names(reversed(START_ORDER)):run(["systemctl","stop",unit])
+    elif command=="enable":
+        run(["systemctl","enable",*unit_names()])
+    elif command=="disable":
+        run(["systemctl","disable",*unit_names()])
+
+def status():
+    ok=True
+    for s in START_ORDER:
+        active=subprocess.run(["systemctl","is-active","lahos-"+s+".service"],capture_output=True,text=True).stdout.strip() or "unknown"
+        health="-"
+        if s in PORTS:
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:"+str(PORTS[s])+HEALTH.get(s,"/health"),timeout=2) as res:
+                    health="ok" if res.status==200 else "failed"
+            except Exception:
+                health="failed"
+        print(f"{s:16} {active:12} health={health}")
+        ok=ok and active=="active" and health!="failed"
+    return 0 if ok else 1
+
+@contextlib.contextmanager
+def exclusive():
+    # This coordinates invocations on one host, not multiple machines.
+    with open("/run/lock/lahosctl.lock","a") as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError as exc:raise Failure("Outra operacao lahosctl esta em andamento.") from exc
+        yield
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest="command",required=True)
+    install_parser=sub.add_parser("install",help="instala codigo de checkout Git confiavel")
+    install_parser.add_argument("--source",type=Path,default=Path(__file__).resolve().parents[1])
+    for cmd in ("configure","databases","migrate","units","start","stop","enable","disable","status"):
+        sub.add_parser(cmd)
+    logs=sub.add_parser("logs");logs.add_argument("service",choices=START_ORDER)
+    args=parser.parse_args()
+    require_root()
+    if args.command=="status":return status()
+    if args.command=="logs":
+        run(["journalctl","-u","lahos-"+args.service+".service","-n","100","--no-pager"]);return 0
+    with exclusive():
+        if args.command=="install":install(args.source.resolve())
+        elif args.command in ("start","stop","enable","disable"):lifecycle(args.command)
+        else:{"configure":configure,"databases":databases,"migrate":migrate,"units":units}[args.command]()
+    return 0
+
+if __name__=="__main__":
+    os.umask(0o077)
+    try:sys.exit(main())
+    except (Failure,subprocess.CalledProcessError,OSError) as exc:
+        # A failed postgres admin command can include password SQL in stderr;
+        # never print captured subprocess output.
+        print("Erro:",str(exc),file=sys.stderr)
+        sys.exit(1)

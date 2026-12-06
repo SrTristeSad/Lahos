@@ -224,6 +224,15 @@ jobs:
         with:
           node-version: '22'
       - run: find services -type f -name '*.mjs' -print0 | xargs -0 -r -n 1 node --check
+  lahosctl-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile scripts/lahosctl.py
+      - run: python scripts/test_lahosctl.py
   scripts-check:
     runs-on: ubuntu-latest
     steps:

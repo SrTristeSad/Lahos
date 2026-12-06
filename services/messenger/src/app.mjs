@@ -48,6 +48,21 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   if(!pending&&!['not_required','approved'].includes(rows[0].presentation_state))throw new ApiError(403,'Presentation approval required');
   return {...a,groupId,role:rows[0].role,presentationState:rows[0].presentation_state,presentationRequired:rows[0].presentation_required,moderationMode:rows[0].moderation_mode};
  }
+ // The same membership and ban checks protect HTTP and WebSocket subscriptions.
+ events.groupAccess=async(a,groupId)=>{
+  const {rows}=await pool.query("SELECT 1 FROM memberships WHERE group_id=$1 AND subject=$2 AND profile_id=$3 AND presentation_state IN ('approved','not_required')",[id(groupId),a.subject,a.profileId]);
+  if(!rows[0])throw new ApiError(404,'Group unavailable');
+  await checkBan(a,groupId);
+ };
+ events.groupVisible=async(a,groupId,messageId,actorProfileId)=>{
+  await events.groupAccess(a,groupId);
+  const {rows}=await pool.query("SELECT m.author_profile_id,p.author_profile_id AS parent_author FROM messages m LEFT JOIN messages p ON p.id=m.parent_id AND p.group_id=m.group_id WHERE m.id=$1 AND m.group_id=$2 AND m.review_state='approved' AND (m.parent_id IS NULL OR p.review_state='approved')",[messageId,groupId]);
+  if(!rows[0])return false;
+  for(const profileId of new Set([rows[0].author_profile_id,rows[0].parent_author,actorProfileId].filter(Boolean))){
+   if(await blocked(a,profileId))return false;
+  }
+  return true;
+ };
  async function message(a,messageId){
   const {rows}=await pool.query("SELECT * FROM messages WHERE id=$1 AND group_id=$2 AND review_state='approved'",[id(messageId),a.groupId]);
   if(!rows[0]||await blocked(a,rows[0].author_profile_id))throw new ApiError(404,'Message unavailable');return rows[0];
@@ -84,6 +99,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   const {rows}=await pool.query("INSERT INTO messages(id,group_id,author_profile_id,author_subject,body,parent_id,review_state) SELECT $1,g.id,$3,$4,$5,$6,CASE WHEN g.moderation_mode='review' AND m.role='member' THEN 'pending' ELSE 'approved' END FROM groups g JOIN memberships m ON m.group_id=g.id AND m.subject=$4 AND m.profile_id=$3 WHERE g.id=$2 AND m.presentation_state IN ('not_required','approved') RETURNING messages.*",[randomUUID(),a.groupId,a.profileId,a.subject,body,parentId]);
   if(!rows[0])throw new ApiError(403,'Membership unavailable');
   res.status(201).json(dto(rows[0]));
+  if(rows[0].review_state==='approved')events.publishGroup?.(a.groupId,rows[0].id,a.profileId);
  }
  app.post('/v1/messenger/groups/:groupId/messages',(req,res)=>write(req,res));
  app.post('/v1/messenger/groups/:groupId/messages/:messageId/replies',(req,res)=>write(req,res,id(req.params.messageId)));
@@ -105,8 +121,9 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
  app.get('/v1/messenger/groups/:groupId/highlights',(req,res)=>list(req,res,null,true));
  for(const method of ['put','delete'])app[method]('/v1/messenger/groups/:groupId/messages/:messageId/like',async(req,res)=>{
   const a=await member(req),m=await message(a,req.params.messageId);
-  if(method==='put')await pool.query('INSERT INTO message_likes(message_id,subject) VALUES($1,$2) ON CONFLICT DO NOTHING',[m.id,a.subject]);
-  else await pool.query('DELETE FROM message_likes WHERE message_id=$1 AND subject=$2',[m.id,a.subject]);res.sendStatus(204);
+  const result=method==='put'?await pool.query('INSERT INTO message_likes(message_id,subject) VALUES($1,$2) ON CONFLICT DO NOTHING',[m.id,a.subject]):await pool.query('DELETE FROM message_likes WHERE message_id=$1 AND subject=$2',[m.id,a.subject]);
+  res.sendStatus(204);
+  if(result.rowCount)events.publishGroup?.(a.groupId,m.id,a.profileId);
  });
  app.post('/v1/messenger/groups/:groupId/bans/:action',async(req,res)=>{
   const a=await member(req);if(a.role!=='owner')throw new ApiError(403,'Forbidden');
@@ -183,8 +200,10 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   const a=await member(req);moderator(a);
   const decision=field(req.body,'decision',10);
   if(!['approved','rejected'].includes(decision))throw new ApiError(400,'Invalid decision');
-  const {rowCount}=await pool.query("UPDATE messages SET review_state=$1,reviewed_at=now(),reviewed_by=$2 WHERE group_id=$3 AND id=$4 AND review_state='pending'",[decision,a.profileId,a.groupId,id(req.params.messageId)]);
+  const messageId=id(req.params.messageId);
+  const {rowCount}=await pool.query("UPDATE messages SET review_state=$1,reviewed_at=now(),reviewed_by=$2 WHERE group_id=$3 AND id=$4 AND review_state='pending'",[decision,a.profileId,a.groupId,messageId]);
   if(!rowCount)throw new ApiError(409,'Message unavailable or already reviewed');res.sendStatus(204);
+  if(decision==='approved')events.publishGroup?.(a.groupId,messageId);
  });
  app.get('/v1/messenger/groups/:groupId/collections',async(req,res)=>{
   const a=await member(req);

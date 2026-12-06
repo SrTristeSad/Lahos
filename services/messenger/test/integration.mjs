@@ -144,3 +144,53 @@ test('direct messages through Gateway, unread state, profile isolation and realt
   await new Promise(resolve=>gateway.close(resolve));
  }
 });
+
+
+test('group realtime protects pending messages and checks current memberships',async()=>{
+ const owner=await account(),member=await account(),outsider=await account();
+ const group=await call(messenger,'POST','/v1/messenger/groups',{name:'Realtime'},owner.token,owner.id);
+ assert.equal(group.status,201);
+ const groupId=group.data.id,p='/v1/messenger/groups/'+groupId;
+ const as=(u,method,path,body=null)=>call(messenger,method,p+path,body,u.token,u.id);
+ assert.equal((await as(member,'POST','/join')).status,204);
+ assert.equal((await as(owner,'PUT','/settings',{presentationRequired:false,moderationMode:'review'})).status,204);
+ const clients=[];
+ async function connect(u){
+  const ws=new WebSocket(messenger.replace('http:','ws:')+'/v1/messenger/realtime');clients.push(ws);
+  await once(ws,'open');
+  const ready=once(ws,'message',{signal:AbortSignal.timeout(5000)});
+  ws.send(JSON.stringify({type:'auth',token:u.token,profileId:u.id}));
+  assert.deepEqual(JSON.parse((await ready)[0]),{type:'ready'});
+  return ws;
+ }
+ async function subscribe(ws){
+  const pending=once(ws,'message',{signal:AbortSignal.timeout(5000)});
+  ws.send(JSON.stringify({type:'group.subscribe',groupId}));
+  return JSON.parse((await pending)[0]);
+ }
+ try{
+  const o=await connect(owner),b=await connect(member),x=await connect(outsider);
+  assert.deepEqual(await subscribe(x),{type:'error',code:'group_unavailable'});
+  assert.deepEqual(await subscribe(o),{type:'group.subscribed',groupId});
+  assert.deepEqual(await subscribe(b),{type:'group.subscribed',groupId});
+  const ownerEvents=[],memberEvents=[],outsideEvents=[];
+  o.on('message',raw=>ownerEvents.push(JSON.parse(raw)));
+  b.on('message',raw=>memberEvents.push(JSON.parse(raw)));
+  x.on('message',raw=>outsideEvents.push(JSON.parse(raw)));
+  const msg=await as(member,'POST','/messages',{text:'Pending realtime'});
+  assert.equal(msg.data.reviewState,'pending');
+  await new Promise(r=>setTimeout(r,300));
+  assert.deepEqual(ownerEvents,[]);assert.deepEqual(memberEvents,[]);
+  const ownerChange=once(o,'message',{signal:AbortSignal.timeout(5000)});
+  const memberChange=once(b,'message',{signal:AbortSignal.timeout(5000)});
+  assert.equal((await as(owner,'POST','/moderation/messages/'+msg.data.id,{decision:'approved'})).status,204);
+  assert.deepEqual(JSON.parse((await ownerChange)[0]),{type:'group.changed',groupId});
+  assert.deepEqual(JSON.parse((await memberChange)[0]),{type:'group.changed',groupId});
+  assert.equal((await as(owner,'POST','/bans/add',{targetProfileId:member.id})).status,204);
+  const second=once(o,'message',{signal:AbortSignal.timeout(5000)});
+  assert.equal((await as(owner,'POST','/messages',{text:'After ban'})).status,201);
+  await second;
+  await new Promise(r=>setTimeout(r,400));
+  assert.equal(memberEvents.length,1);assert.equal(outsideEvents.length,0);
+ }finally{for(const ws of clients)ws.terminate();}
+});

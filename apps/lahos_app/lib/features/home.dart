@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/session.dart';
+import 'feed.dart';
 
 class HomeScreen extends StatefulWidget{
   final Session session;
@@ -12,10 +13,10 @@ class _HomeScreenState extends State<HomeScreen>{
   @override Widget build(BuildContext context){
     final s=widget.session;
     final views=[
-      RemoteList(key:ValueKey('feed-'+(s.selectedProfile??'')),session:s,path:'/v1/social/feed',kind:'feed'),
-      RemoteList(key:ValueKey('channels-'+(s.selectedProfile??'')),session:s,path:'/v1/channels',kind:'channels'),
+      FeedScreen(key:ValueKey('feed-${s.selectedProfile}'),session:s),
+      RemoteList(key:ValueKey('channels-${s.selectedProfile}'),session:s,path:'/v1/channels',kind:'channels'),
       const Center(child:Padding(padding:EdgeInsets.all(24),child:Text('Shorts ainda está indisponível. A distribuição de mídia depende da moderação e verificação de conteúdo.',textAlign:TextAlign.center))),
-      ChatScreen(key:ValueKey('chat-'+(s.selectedProfile??'')),session:s),
+      ChatScreen(key:ValueKey('chat-${s.selectedProfile}'),session:s),
       ProfileScreen(session:s),
     ];
     return Scaffold(appBar:AppBar(title:const Text('lahos',style:TextStyle(fontWeight:FontWeight.w800)),actions:[IconButton(onPressed:s.refreshAge,tooltip:'Consultar autorização',icon:const Icon(Icons.verified_user_outlined))]),body:SafeArea(child:views[tab]),bottomNavigationBar:NavigationBar(selectedIndex:tab,onDestinationSelected:(v)=>setState(()=>tab=v),destinations:const [
@@ -69,10 +70,9 @@ class _RemoteListState extends State<RemoteList>{
   }
   String text(dynamic v)=>v is String?v:'—';
   Widget card(Json p)=>switch(widget.kind){
-    'feed'=>Card(child:ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text('Perfil '+text(p['profileId'])),subtitle:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const SizedBox(height:8),Text(text(p['text'])),const SizedBox(height:8),Text(text(p['createdAt']))]))),
     'channels'=>Card(child:ListTile(leading:const Icon(Icons.video_library_outlined),title:Text(text(p['name'])),subtitle:Text({'traditional':'Timeline','video':'Vídeos','shorts':'Shorts'}[p['kind']]??'Canal'))),
-    'groups'=>Card(child:ListTile(leading:const Icon(Icons.groups_outlined),title:Text(text(p['name'])),subtitle:Text('Participação: '+text(p['presentationState'])))),
-    _=>Card(child:ListTile(leading:const Icon(Icons.chat_bubble_outline),title:Text('Perfil '+text(p['peerProfileId'])),subtitle:Text('Não lidas: '+(p['unread']??'—').toString()))),
+    'groups'=>Card(child:ListTile(leading:const Icon(Icons.groups_outlined),title:Text(text(p['name'])),subtitle:Text('Participação: ${text(p['presentationState'])}'))),
+    _=>Card(child:ListTile(leading:const Icon(Icons.chat_bubble_outline),title:Text('Perfil ${text(p['peerProfileId'])}'),subtitle:Text('Não lidas: ${p['unread']??'—'}'))),
   };
   @override Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
     Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[Text({'feed':'Feed','channels':'Canais','groups':'Supergrupos','direct':'Conversas'}[widget.kind]??'',style:Theme.of(context).textTheme.headlineSmall),IconButton(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),tooltip:'Atualizar')]),

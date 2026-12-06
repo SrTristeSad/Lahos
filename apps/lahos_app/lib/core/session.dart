@@ -36,12 +36,14 @@ class Session extends ChangeNotifier {
     await refreshAge();
   }
   Future<dynamic> auth(String method,String path,{Json? body,Map<String,String>? query,bool profile=false})async{
+    if(profile&&(phase!=Phase.ready||selectedProfile==null))throw const ApiError(403);
     final token=_token;
     if(token==null||_expiry==null||!DateTime.now().isBefore(_expiry!)){_clear('Entre novamente.');throw const ApiError(401);}
     final generation=_generation;
+    final activeProfile=selectedProfile;
     try{
-      final value=await api.call(method,path,token:token,profile:profile?selectedProfile:null,body:body,query:query);
-      if(_disposed||generation!=_generation)throw const ApiError(401);
+      final value=await api.call(method,path,token:token,profile:profile?activeProfile:null,body:body,query:query);
+      if(_disposed||generation!=_generation||(profile&&(phase!=Phase.ready||activeProfile!=selectedProfile)))throw const ApiError(401);
       return value;
     }on ApiError catch(e){if(generation==_generation&&e.status==401)_clear('Sessão inválida ou revogada.');rethrow;}
   }

@@ -24,3 +24,7 @@ flutter run --dart-define=LAHOS_API_URL=http://127.0.0.1:4100 --dart-define=LAHO
 ```
 
 HTTP somente em debug com opt-in e host local. Release exige HTTPS e não há domínio configurado. Não coloque segredos em dart-define. Não há APK publicado, assinatura, Google Play, iOS ou web. CI gera host descartável, analisa e testa Dart; ainda não compila APK nem certifica dispositivo real. Dependências não estão travadas por lockfile. Interface e tema são provisórios.
+
+## Feed de texto
+
+Perfil público publica texto (até 5000 caracteres), consulta Todos/Seguindo e segue/deixa de seguir; perfis alternativos curtem e comentam (até 2000 caracteres). O detalhe usa contagens reais da API, pagina comentários, permite denúncias de posts/comentários, exclusão de conteúdo próprio e bloqueio de conta pelo ID de perfil; desbloqueio por ID exato. Nomes de outros usuários e avatares reais ainda não são retornados pela API; a interface mostra ID e ícone genérico. Sem upload, player, edição ou busca de usuários. Não reenvia publicações automaticamente após timeout; atualize antes de repetir (não há idempotência de publicação). Denúncias são aceitas com 202 e não implicam decisão automática. Testes MockClient verificam rotas, identidade selecionada e acesso negado; nenhum bypass de maioridade real.

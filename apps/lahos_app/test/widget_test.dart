@@ -14,7 +14,7 @@ void main(){
     final api=Gateway(Uri.parse('https://example.invalid'),client:MockClient((r)async{
       paths.add(r.url.path);
       if(r.url.path.endsWith('/login'))return reply({'accessToken':token('a'),'expiresIn':86400,'ageVerified':true});
-      expect(r.headers['authorization'],'Bearer '+token('a'));
+      expect(r.headers['authorization'],'Bearer ${token('a')}');
       return reply({'ageVerified':false,'state':'pending'});
     }));
     final s=Session(api);await s.login('fixture@example.test','fixture-password');

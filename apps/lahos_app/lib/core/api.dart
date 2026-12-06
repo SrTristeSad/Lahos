@@ -56,6 +56,9 @@ class Gateway {
         await sub.cancel();throw ApiError(response.statusCode);
       }
       if(response.statusCode==204)return null;
+      if(response.statusCode==202&&method=='POST'&&path.endsWith('/report')){
+        final sub=response.stream.listen((_){ });await sub.cancel();return null;
+      }
       final bytes=<int>[];
       await for(final chunk in response.stream.timeout(const Duration(seconds:15))){
         if(bytes.length+chunk.length>1048576)throw const ApiError(0);

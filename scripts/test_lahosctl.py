@@ -78,4 +78,19 @@ class BackupTests(unittest.TestCase):
         self.assertNotIn("--clean",args)
         self.assertNotIn("--create",args)
 
+class ReleaseTests(unittest.TestCase):
+    def test_history(self):
+        old=["001_initial.sql abc"]
+        new=old+["002_change.sql def"]
+        self.assertTrue(ctl.compatible_history(old,new,True))
+        self.assertFalse(ctl.compatible_history(new,old,True))
+        self.assertFalse(ctl.compatible_history(old,new))
+        self.assertTrue(ctl.compatible_history(old,old))
+        self.assertFalse(ctl.compatible_history(["001_initial.sql altered"],new,True))
+    def test_manifest(self):
+        for service in ctl.DATABASES:
+            rows=ctl.migration_manifest(path.resolve().parents[1],service)
+            self.assertTrue(rows)
+            for row in rows:self.assertRegex(row.split()[1],r"^[a-f0-9]{64}$")
+
 if __name__=="__main__":unittest.main()

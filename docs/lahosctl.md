@@ -55,3 +55,22 @@ sudo python3 /opt/lahos/scripts/lahosctl.py status
 A restauração copia as configurações originais (incluindo SUBJECT_KEY, essencial para manter a associação pseudônima), cria os papéis e bancos com os mesmos segredos, restaura cada dump em transação independente, verifica os hashes das migrações e copia mídia com o usuário local correto. Não aceita bancos com objetos, configurações divergentes ou mídia preexistente. Não usa --clean, DROP DATABASE ou reset de senhas. A restauração não é atômica entre bancos: se falhar, um marcador /etc/lahos/.restore-in-progress impede start/enable pelo LahosCTL. Não remova o marcador sem inspeção e recuperação manual em destino dedicado. Não use systemctl diretamente para contornar o marcador. Nunca restaure sobre o servidor original. Valide login, perfis, bloqueios, arquivos e administração antes de desligar a máquina antiga; não execute simultaneamente duas cópias de produção com as mesmas credenciais. Sessões não expiradas podem permanecer válidas, pois são restauradas do banco. Rotação de credenciais e revogação global de sessões pós-migração ainda não automatizadas.
 
 Testes unitários verificam manifesto, adulteração, links e comandos seguros. O CI inclui um teste PostgreSQL descartável de dump/restore, preservação de dados e sequência, e falha transacional quando o destino contém tabelas. Não é um teste completo da restauração dos oito bancos e da mídia em uma máquina real com systemd.
+
+
+## Atualização offline e rollback de código
+
+Use um checkout Git confiável contendo este protocolo. Confira o commit antes de executar com sudo. Instalações sem .release-commit exigem adoção manual; não invente o SHA. Pare todos os serviços e clientes manuais.
+
+```bash
+sudo python3 /opt/lahos/scripts/lahosctl.py stop
+sudo python3 scripts/lahosctl.py update --source /caminho/do/checkout
+sudo python3 /opt/lahos/scripts/lahosctl.py version
+sudo python3 /opt/lahos/scripts/lahosctl.py start
+sudo python3 /opt/lahos/scripts/lahosctl.py status
+```
+
+A atualização compila o release em área separada, valida o conjunto de chaves de configuração e endpoints, exige migrações append-only, cria backup obrigatório e grava marcador de manutenção antes de arquivar o release antigo em /opt/lahos-releases/COMMIT e trocar o diretório ativo. Aplica migrações, verifica histórico e reinstala unidades. Não altera senhas, não instala novas versões do SO ou PostgreSQL, não reinicia automaticamente. Não suporta mudança de topologia nem adição automática de configurações. Não há download automático de atualizações.
+
+As unidades geradas bloqueiam início enquanto os marcadores restore/update existirem. A troca usa duas renomeações, não é atômica em conjunto com migrações de vários bancos. Falha exige intervenção manual; preserve backup, versões e marcador. Não contorne o bloqueio via systemctl. Restaure o backup pré-atualização em destino limpo se necessário; não apague bancos originais. Não há rollback automático de dados. Não inicie serviços externamente durante manutenção.
+
+Rollback de código: com serviços parados, execute `sudo python3 /opt/lahos/scripts/lahosctl.py rollback COMMIT_COMPLETO --confirm COMMIT_COMPLETO`. Somente aceita releases arquivados contendo este protocolo e com hashes de migrações exatamente iguais ao histórico de todos os bancos. Cria outro backup antes da troca; nunca executa SQL reverso. Releases anteriores ao protocolo não são aceitos. Igualdade de esquema não garante compatibilidade semântica. Valide aplicação e dados antes de reiniciar. Não há limpeza automática do arquivo de releases. Testes unitários cobrem histórico e hashes; o ciclo completo em Linux real ainda não foi validado.

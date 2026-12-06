@@ -26,6 +26,8 @@ UNITS = Path("/etc/systemd/system")
 BACKUPS = Path("/var/backups/lahos")
 MEDIA = Path("/var/lib/lahos-media")
 RESTORE_MARKER = Path("/etc/lahos/.restore-in-progress")
+UPDATE_MARKER = Path("/etc/lahos/.update-in-progress")
+RELEASES = Path("/opt/lahos-releases")
 SERVICES = ("identity", "trust", "social", "messenger", "channels", "media",
             "discovery", "notifications", "admin", "gateway")
 DATABASES = tuple(s for s in SERVICES if s not in ("discovery", "gateway"))
@@ -232,10 +234,10 @@ def migrate():
             db_query(s,env,sql)
             print("Aplicada: "+s+"/"+path.name)
 
-def install(source):
+def build_release(source, destination):
     require_tools()
-    if ROOT.exists():
-        raise Failure("/opt/lahos ja existe; atualizacao automatica ainda nao suportada.")
+    if destination.exists() or destination.is_symlink():
+        raise Failure("Destino do release ja existe.")
     for s in SERVICES:
         ensure_user(service_user(s))
     build=ensure_user("lahos_build")
@@ -271,7 +273,11 @@ def install(source):
                 path.chmod((stat.S_IMODE(path.stat().st_mode)&~0o022)| (0o755 if path.is_dir() else 0o444))
         (stage/".release-commit").write_text(commit+"\n")
         (stage/".release-commit").chmod(0o444)
-        stage.rename(ROOT)
+        stage.rename(destination)
+    return commit
+
+def install(source):
+    build_release(source,ROOT)
     print("Codigo instalado em /opt/lahos. Execute configure, databases, migrate e units.")
 
 def units():
@@ -281,6 +287,7 @@ def units():
         ensure_user(name)
         content=(ROOT/"infrastructure"/"systemd"/("lahos-"+service+".service")).read_text()
         content=content.replace("User=lahos\n","User="+name+"\n").replace("Group=lahos\n","Group="+name+"\n")
+        content=content.replace("[Unit]\n","[Unit]\nConditionPathExists=!/etc/lahos/.restore-in-progress\nConditionPathExists=!/etc/lahos/.update-in-progress\n")
         path=UNITS/("lahos-"+service+".service")
         if path.is_symlink():raise Failure("Unidade simbolica inesperada: "+str(path))
         fd,temp=tempfile.mkstemp(dir=UNITS,prefix=".lahos-unit-")
@@ -296,10 +303,10 @@ def unit_names(order=START_ORDER):
     return ["lahos-"+s+".service" for s in order]
 
 def lifecycle(command):
-    if command in ("start","enable") and RESTORE_MARKER.exists():
+    if command in ("start","enable") and (RESTORE_MARKER.exists() or UPDATE_MARKER.exists()):
         raise Failure("Restauracao incompleta; nao inicie nem habilite os servicos.")
     if command=="start":
-        load_config()
+        check_release_schema(load_config())
         for unit in unit_names():run(["systemctl","start",unit])
     elif command=="stop":
         # One stop transaction prevents new incoming requests first.
@@ -338,8 +345,8 @@ def exclusive():
         yield
 
 
-def release_commit():
-    path=ROOT/".release-commit"
+def release_commit(root=None):
+    path=(root or ROOT)/".release-commit"
     if path.is_symlink() or not path.is_file():
         raise Failure("Instalacao sem identificador de release; backup gerenciado indisponivel.")
     value=path.read_text().strip()
@@ -391,7 +398,7 @@ def check_release_schema(envs):
         if actual!=expected:raise Failure("Esquema nao corresponde ao release: "+s)
 
 def backup_all():
-    if RESTORE_MARKER.exists():raise Failure("Restauracao incompleta.")
+    if RESTORE_MARKER.exists() or UPDATE_MARKER.exists():raise Failure("Manutencao incompleta.")
     private_backup_root()
     envs=load_config()
     if envs["media"].get("MEDIA_ROOT")!=str(MEDIA):raise Failure("MEDIA_ROOT fora do perfil gerenciado.")
@@ -427,6 +434,7 @@ def backup_all():
         stage.rename(final)
     print("Backup criado: "+str(final))
     print("Os servicos permanecem parados. Arquivos NAO criptografados.")
+    return name
 
 def verify_backup(name):
     path=private_backup(name)
@@ -461,7 +469,7 @@ def restore_all(name,confirm):
     if postgres_major()!=manifest["postgresMajor"]:raise Failure("Versao major do PostgreSQL divergente.")
     backup_tools.check_client_versions(manifest["postgresMajor"])
     require_offline()
-    if RESTORE_MARKER.exists():raise Failure("Restauracao anterior incompleta; inspecione o destino manualmente.")
+    if RESTORE_MARKER.exists() or UPDATE_MARKER.exists():raise Failure("Manutencao anterior incompleta; inspecione o destino manualmente.")
     if MEDIA.is_symlink() or (MEDIA.exists() and (not MEDIA.is_dir() or any(MEDIA.iterdir()))):
         raise Failure("Destino de midia nao esta vazio.")
     # Refuse preexisting databases with objects, before copying config.
@@ -497,6 +505,101 @@ def restore_all(name,confirm):
     RESTORE_MARKER.unlink()
     print("Restauracao concluida. Instale as unidades, inicie e valide manualmente.")
 
+
+def migration_manifest(root,service):
+    files=sorted((root/"services"/service/"migrations").glob("*.sql"))
+    if not files or any(p.is_symlink() or not MIGRATION.fullmatch(p.name) for p in files):
+        raise Failure("Migracoes ausentes ou invalidas: "+service)
+    return [p.name+" "+backup_tools.sha256(p) for p in files]
+
+def compatible_history(actual,expected,append=False):
+    return actual==expected[:len(actual)] if append else actual==expected
+
+def check_candidate(root,envs,append):
+    expected=make_config(root)
+    for service in SERVICES:
+        if set(expected[service])!=set(envs[service]):
+            raise Failure("Configuracao mudou: "+service+"; requer revisao manual.")
+        for key,value in expected[service].items():
+            if key.endswith("_URL") and key!="DATABASE_URL" and value!=envs[service][key]:
+                raise Failure("Endpoint mudou: "+service+"/"+key)
+    for unit in START_ORDER:
+        if not (root/"infrastructure/systemd"/("lahos-"+unit+".service")).is_file():
+            raise Failure("Unidade ausente: "+unit)
+    # Older releases without this protocol cannot be selected by rollback.
+    if "def update_release(" not in (root/"scripts/lahosctl.py").read_text():
+        raise Failure("Release sem protocolo de atualizacao.")
+    for service in DATABASES:
+        actual=db_query(service,envs[service],"SELECT filename||' '||sha256 FROM lahos_schema_migrations ORDER BY filename;").splitlines()
+        if not compatible_history(actual,migration_manifest(root,service),append):
+            raise Failure("Esquema incompativel: "+service)
+
+def release_store():
+    RELEASES.mkdir(mode=0o700,exist_ok=True)
+    if RELEASES.is_symlink() or not RELEASES.is_dir() or RELEASES.stat().st_uid!=0 or RELEASES.stat().st_mode & 0o077:
+        raise Failure("Diretorio de releases inseguro.")
+
+def prepare_switch():
+    if RESTORE_MARKER.exists() or UPDATE_MARKER.exists():
+        raise Failure("Manutencao incompleta; recuperacao manual necessaria.")
+    release_store()
+    envs=load_config()
+    require_offline()
+    check_release_schema(envs)
+    old=release_commit()
+    if (RELEASES/old).exists() or (RELEASES/old).is_symlink():
+        raise Failure("Release ativo ja arquivado.")
+    return envs,old
+
+def switch_release(candidate,old,new,action,envs):
+    # Install maintenance conditions before creating the persistent marker.
+    units()
+    name=backup_all()
+    require_offline()
+    with UPDATE_MARKER.open("x") as file:
+        json.dump({"old":old,"new":new,"backup":name,"action":action},file)
+    UPDATE_MARKER.chmod(0o600)
+    ROOT.rename(RELEASES/old)
+    candidate.rename(ROOT)
+    if release_commit()!=new:raise Failure("Identificador de release divergente.")
+    if action=="update":migrate()
+    check_release_schema(envs)
+    units()
+    UPDATE_MARKER.unlink()
+    print("Release ativo: "+new+"; backup: "+name)
+    print("Servicos permanecem parados. Valide antes de iniciar.")
+
+def update_release(source):
+    envs,old=prepare_switch()
+    with tempfile.TemporaryDirectory(prefix=".lahos-update-",dir=ROOT.parent) as d:
+        candidate=Path(d)/"candidate"
+        new=build_release(source,candidate)
+        if new==old:raise Failure("Commit ja instalado.")
+        if (RELEASES/new).exists() or (RELEASES/new).is_symlink():
+            raise Failure("Release ja arquivado; use rollback.")
+        check_candidate(candidate,envs,True)
+        switch_release(candidate,old,new,"update",envs)
+
+def rollback_release(target,confirm):
+    if target!=confirm or not backup_tools.COMMIT.fullmatch(target):
+        raise Failure("Confirme o commit completo com --confirm.")
+    envs,old=prepare_switch()
+    candidate=RELEASES/target
+    if target==old or candidate.is_symlink() or not candidate.is_dir() or candidate.stat().st_uid!=0 or candidate.stat().st_mode & 0o022 or release_commit(candidate)!=target:
+        raise Failure("Release arquivado ausente ou inseguro.")
+    check_candidate(candidate,envs,False)
+    switch_release(candidate,old,target,"rollback",envs)
+
+def version():
+    print("Ativo: "+release_commit())
+    if RELEASES.exists():
+        release_store()
+        for path in sorted(RELEASES.iterdir()):
+            if backup_tools.COMMIT.fullmatch(path.name) and path.is_dir() and not path.is_symlink():
+                print("Arquivado: "+path.name)
+    if UPDATE_MARKER.exists():
+        print("ATENCAO: manutencao interrompida.")
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="command",required=True)
@@ -506,6 +609,9 @@ def main():
         sub.add_parser(cmd)
     logs=sub.add_parser("logs");logs.add_argument("service",choices=START_ORDER)
     sub.add_parser("backup")
+    sub.add_parser("version")
+    update=sub.add_parser("update");update.add_argument("--source",type=Path,required=True)
+    rollback=sub.add_parser("rollback");rollback.add_argument("commit");rollback.add_argument("--confirm",required=True)
     verify=sub.add_parser("verify-backup");verify.add_argument("name")
     restore=sub.add_parser("restore");restore.add_argument("name");restore.add_argument("--confirm",required=True)
     args=parser.parse_args()
@@ -517,6 +623,9 @@ def main():
         if args.command=="install":install(args.source.resolve())
         elif args.command in ("start","stop","enable","disable"):lifecycle(args.command)
         elif args.command=="backup":backup_all()
+        elif args.command=="version":version()
+        elif args.command=="update":update_release(args.source.resolve())
+        elif args.command=="rollback":rollback_release(args.commit,args.confirm)
         elif args.command=="verify-backup":verify_backup(args.name)
         elif args.command=="restore":restore_all(args.name,args.confirm)
         else:{"configure":configure,"databases":databases,"migrate":migrate,"units":units}[args.command]()

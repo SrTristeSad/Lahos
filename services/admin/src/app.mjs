@@ -96,6 +96,20 @@ export async function createAdmin({pool,identityUrl,identityKey,trustUrl,reportK
   const {rows}=await pool.query('SELECT id,administrator_id,action,target_id,created_at FROM admin_audit WHERE ($1::bigint IS NULL OR id<$1) ORDER BY id DESC LIMIT 50',[after]);
   res.json({items:rows.map(row=>({id:row.id,administratorId:row.administrator_id,action:row.action,targetId:row.target_id,createdAt:row.created_at})),nextCursor:rows.length===50?rows.at(-1).id:null});
  });
+ // Owner-only exact target lookup. No search by email or alias enumeration.
+ app.get('/admin/v1/profiles/:profileId',async(req,res)=>{
+  const current=await actor(req);requireRole(current,['owner']);
+  const profileId=id(req.params.profileId);
+  if(!identityKey||!/^[a-f0-9]{64}$/.test(identityKey))throw new ApiError(503,'Identity unavailable');
+  let response;
+  try{response=await fetch(new URL('/internal/v1/admin-profile',identityUrl??'http://127.0.0.1:4101'),{method:'POST',headers:{'content-type':'application/json','x-service-key':identityKey},body:JSON.stringify({profileId}),redirect:'error',signal:AbortSignal.timeout(4000)});}
+  catch{throw new ApiError(503,'Identity unavailable');}
+  if(response.status===404)throw new ApiError(404,'Profile unavailable');
+  if(!response.ok)throw new ApiError(503,'Identity unavailable');
+  const p=await response.json();
+  if(p.profileId!==profileId||typeof p.deleted!=='boolean'||typeof p.suspended!=='boolean'||typeof p.ageVerified!=='boolean'||(p.displayName!==null&&typeof p.displayName!=='string'))throw new ApiError(503,'Invalid Identity response');
+  res.json({profileId:p.profileId,displayName:p.displayName,deleted:p.deleted,ageVerified:p.ageVerified,suspended:p.suspended});
+ });
  installPenalties(app,{pool,actor,requireRole,identityUrl,identityKey});
  installReports(app,{pool,actor,requireRole,trustUrl,reportKey});
  installRemovals(app,{pool,actor,requireRole,trustUrl,reportKey,moderation});

@@ -29,3 +29,6 @@ export function pagePath(path:string,cursor?:string|null,state?:ReportState){
  if(state)params.set('state',state);
  return path+(params.size?'?'+params:'');
 }
+
+export type ProfileTarget={profileId:string;displayName:string|null;deleted:boolean;ageVerified:boolean;suspended:boolean};
+export type Client=<T>(path:string,opts?:{method?:'GET'|'POST'|'PUT';body?:unknown;signal?:AbortSignal})=>Promise<T>;

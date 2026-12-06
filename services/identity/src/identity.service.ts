@@ -60,6 +60,13 @@ export class IdentityService {
   if(!rows[0]) throw new NotFoundException();
   return {profileId:rows[0].id,ageVerified:!!rows[0].age_verified_at,subject:createHmac('sha256',subjectKey).update('channels:'+account).digest('hex')};
  }
+ async adminProfile(profileId:string){
+  // Exact target only. Never expose the account ID, email, slot or other profiles.
+  const {rows}=await this.db.pool.query('SELECT p.id,p.display_name,p.deleted_at,a.age_verified_at,a.suspended_at FROM profiles p JOIN accounts a ON a.id=p.account_id WHERE p.id=$1',[profileId]);
+  if(!rows[0])throw new NotFoundException();
+  const row=rows[0];
+  return {profileId:row.id,displayName:row.deleted_at?null:row.display_name,deleted:!!row.deleted_at,ageVerified:!!row.age_verified_at,suspended:!!row.suspended_at};
+ }
  async applyPenalty(input:{operationId:string;profileId:string;administratorId:string;action:'suspend'|'reinstate';reason:string}){
   return this.db.tx(async c=>{
    // Serialize same operation even if a malformed retry targets another account.

@@ -43,6 +43,12 @@ export class InternalController {
   if(!expected||!/^[a-f0-9]{64}$/.test(expected)||!key||!/^[a-f0-9]{64}$/.test(key)||!timingSafeEqual(Buffer.from(key),Buffer.from(expected)))throw new UnauthorizedException();
   return this.identity.recordAgeDecision({eventId:body.eventId.toLowerCase(),requestId:body.requestId.toLowerCase(),decision:body.decision});
  }
+ @Post('admin-profile') @HttpCode(200)
+ adminProfile(@Body() body:ResolveInput,@Headers('x-service-key') key?:string){
+  const expected=process.env.SERVICE_KEY_ADMIN;
+  if(!expected||!/^[a-f0-9]{64}$/.test(expected)||!key||!/^[a-f0-9]{64}$/.test(key)||!timingSafeEqual(Buffer.from(key),Buffer.from(expected)))throw new UnauthorizedException();
+  return this.identity.adminProfile(body.profileId.toLowerCase());
+ }
  @Post('account-penalty') @HttpCode(200)
  penalty(@Body() body:PenaltyInput,@Headers('x-service-key') key?:string){
   const expected=process.env.SERVICE_KEY_ADMIN;

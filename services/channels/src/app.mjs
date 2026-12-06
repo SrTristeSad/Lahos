@@ -1,5 +1,7 @@
 import express from 'express';
 import {randomUUID} from 'node:crypto';
+import {Readable} from 'node:stream';
+import {pipeline} from 'node:stream/promises';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,hex=/^[a-f0-9]{64}$/;
 class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}
 const id=v=>{if(typeof v!=='string'||!uuid.test(v))throw new ApiError(400,'Invalid identifier');return v.toLowerCase();};
@@ -12,10 +14,11 @@ const layout={
  shorts:{shorts:['short']}
 };
 const channelDto=c=>({id:c.id,name:c.name,kind:c.kind,createdAt:c.created_at});
-const entryDto=e=>({id:e.id,channelId:e.channel_id,kind:e.kind,section:e.section,title:e.title,text:e.body,state:e.state,createdAt:e.created_at});
+const entryDto=e=>({id:e.id,channelId:e.channel_id,kind:e.kind,section:e.section,title:e.title,text:e.body,state:e.state,hasMedia:!!e.asset_id,createdAt:e.created_at});
 const commentDto=c=>({id:c.id,profileId:c.profile_id,text:c.body,createdAt:c.created_at});
-export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false}){
- const identity=upstream(identityUrl),trust=upstream(trustUrl);
+export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,mediaUrl='http://127.0.0.1:4106',mediaKey,allowChannelMedia=false}){
+ const identity=upstream(identityUrl),trust=upstream(trustUrl),media=upstream(mediaUrl);
+ if(allowChannelMedia&&!hex.test(mediaKey??''))throw new Error('Missing Media credential');
  if(!hex.test(identityKey??'')||!hex.test(trustKey??''))throw new Error('Missing credentials');
  const app=express();app.disable('x-powered-by');app.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});app.use(express.json({limit:'32kb'}));
  const base='/v1/channels';
@@ -96,6 +99,51 @@ export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,a
   const a=await actor(req),c=await channel(a,req.params.channelId);owner(a,c);
   const {rows}=await pool.query("SELECT * FROM entries WHERE channel_id=$1 AND state='draft' AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 50",[c.id]);
   res.json({items:rows.map(entryDto)});
+ });
+ app.put(base+'/:channelId/entries/:entryId/publish-media',async(req,res)=>{
+  if(!allowChannelMedia)throw new ApiError(403,'Media publishing is not enabled');
+  const a=await actor(req),c=await channel(a,req.params.channelId);owner(a,c);
+  exact(req.body,['assetId']);
+  const entryId=id(req.params.entryId),assetId=id(req.body.assetId);
+  const {rows}=await pool.query('SELECT * FROM entries WHERE channel_id=$1 AND id=$2 AND deleted_at IS NULL',[c.id,entryId]);
+  const en=rows[0];
+  if(!en||en.kind==='text')throw new ApiError(404,'Draft unavailable');
+  if(en.state==='published'){
+   if(en.asset_id!==assetId)throw new ApiError(409,'Entry already published');
+   return res.json(entryDto(en));
+  }
+  let claim;
+  try{claim=await fetch(new URL('/internal/v1/channel-claims',media),{method:'POST',headers:{'content-type':'application/json','x-service-key':mediaKey,'x-profile-id':a.profileId,authorization:a.auth},body:JSON.stringify({assetId,entryId,kind:en.kind}),redirect:'error',signal:AbortSignal.timeout(5000)});}catch{throw new ApiError(503,'Media unavailable');}
+  if([400,401,403,404,409].includes(claim.status))throw new ApiError(claim.status,'Asset unavailable');
+  if(!claim.ok)throw new ApiError(503,'Media unavailable');
+  const meta=await claim.json();
+  if(meta.id!==assetId||meta.state!=='ready'||meta.kind!==en.kind)throw new ApiError(503,'Invalid media response');
+  const update=await pool.query("UPDATE entries SET state='published',asset_id=$1 WHERE channel_id=$2 AND id=$3 AND deleted_at IS NULL AND state='draft' RETURNING *",[assetId,c.id,entryId]);
+  if(!update.rowCount){
+   const prior=await pool.query("SELECT * FROM entries WHERE channel_id=$1 AND id=$2 AND asset_id=$3 AND deleted_at IS NULL AND state='published'",[c.id,entryId,assetId]);
+   if(!prior.rowCount)throw new ApiError(409,'Entry unavailable');return res.json(entryDto(prior.rows[0]));
+  }
+  res.json(entryDto(update.rows[0]));
+ });
+ for(const type of ['file','thumbnail'])app.get(base+'/:channelId/entries/:entryId/media/'+type,async(req,res)=>{
+  if(!allowChannelMedia)throw new ApiError(404,'Media unavailable');
+  const a=await actor(req),c=await channel(a,req.params.channelId),en=await entry(a,c,req.params.entryId);
+  if(!en.asset_id||(type==='thumbnail'&&en.kind==='photo'))throw new ApiError(404,'Media unavailable');
+  const range=req.get('range');
+  if(range&&!/^bytes=(?:[0-9]{1,16}-[0-9]{0,16}|-[0-9]{1,16})$/.test(range))throw new ApiError(400,'Invalid range');
+  const controller=new AbortController();
+  const close=()=>{if(!res.writableFinished)controller.abort();};res.once('close',close);
+  try{
+   const response=await fetch(new URL('/internal/v1/channel-claims/'+en.id+'/'+en.asset_id+'/'+type,media),{headers:{'x-service-key':mediaKey,...(range?{range}:{})},redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(60000)])});
+   if(response.status===416){const value=response.headers.get('content-range');if(value)res.set('Content-Range',value);res.status(416).end();return;}
+   if(response.status===404)throw new ApiError(404,'Media unavailable');
+   if(![200,206].includes(response.status)||!response.body)throw new ApiError(503,'Media unavailable');
+   const expected=type==='thumbnail'||en.kind==='photo'?'image/jpeg':'video/mp4';
+   if(response.headers.get('content-type')?.split(';')[0]!==expected)throw new ApiError(503,'Invalid media response');
+   res.set('Content-Type',expected);res.set('X-Content-Type-Options','nosniff');
+   for(const header of ['content-length','content-range','accept-ranges']){const v=response.headers.get(header);if(v)res.set(header,v);}
+   res.status(response.status);await pipeline(Readable.fromWeb(response.body),res);
+  }finally{res.removeListener('close',close);}
  });
  app.delete(base+'/:channelId/entries/:entryId',async(req,res)=>{
   const a=await actor(req),c=await channel(a,req.params.channelId);owner(a,c);

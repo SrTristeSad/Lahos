@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {once} from 'node:events';
 import {createGateway} from '../../gateway/src/gateway.mjs';
 const run=promisify(execFile);
-const identity='http://127.0.0.1:4193',media='http://127.0.0.1:4198',children=[];
+const identity='http://127.0.0.1:4193',media='http://127.0.0.1:4198',channels='http://127.0.0.1:4197',trust='http://127.0.0.1:4194',children=[];
 let root,gateway,base,env;
 async function start(args,extra,health){
  const c=spawn(process.execPath,args,{env:{...process.env,...extra},stdio:'inherit'});children.push(c);
@@ -18,10 +18,12 @@ async function start(args,extra,health){
 }
 before(async()=>{
  root=await mkdtemp(join(tmpdir(),'lahos-media-'));
- env={...process.env,DATABASE_URL:process.env.MEDIA_DATABASE_URL,MEDIA_ROOT:root,PORT:'4198',HOST:'127.0.0.1',IDENTITY_URL:identity,IDENTITY_MEDIA_KEY:'f'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true'};
- await start(['../identity/dist/main.js'],{PORT:'4193',HOST:'127.0.0.1',SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MEDIA:'f'.repeat(64)},identity+'/v1/health');
+ env={...process.env,DATABASE_URL:process.env.MEDIA_DATABASE_URL,MEDIA_ROOT:root,PORT:'4198',HOST:'127.0.0.1',IDENTITY_URL:identity,IDENTITY_MEDIA_KEY:'f'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true',ALLOW_CHANNEL_MEDIA_DEV:'true',CHANNELS_MEDIA_KEY:'9'.repeat(64)};
+ await start(['../identity/dist/main.js'],{PORT:'4193',HOST:'127.0.0.1',SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MEDIA:'f'.repeat(64),SERVICE_KEY_TRUST:'a'.repeat(64),SERVICE_KEY_CHANNELS:'e'.repeat(64)},identity+'/v1/health');
  await start(['src/main.mjs'],env,media+'/health');
- gateway=createGateway({identityUrl:identity,mediaUrl:media});gateway.listen(0,'127.0.0.1');await once(gateway,'listening');base='http://127.0.0.1:'+gateway.address().port;
+ await start(['../trust/src/main.mjs'],{PORT:'4194',HOST:'127.0.0.1',DATABASE_URL:process.env.TRUST_DATABASE_URL,IDENTITY_URL:identity,IDENTITY_TRUST_KEY:'a'.repeat(64),CALLER_KEY_CHANNELS:'c'.repeat(64)},trust+'/health');
+ await start(['../channels/src/main.mjs'],{PORT:'4197',HOST:'127.0.0.1',DATABASE_URL:process.env.CHANNELS_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,MEDIA_URL:media,IDENTITY_CHANNELS_KEY:'e'.repeat(64),TRUST_CHANNELS_KEY:'c'.repeat(64),CHANNELS_MEDIA_KEY:'9'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true',ALLOW_CHANNEL_MEDIA_DEV:'true'},channels+'/health');
+ gateway=createGateway({identityUrl:identity,mediaUrl:media,channelsUrl:channels});gateway.listen(0,'127.0.0.1');await once(gateway,'listening');base='http://127.0.0.1:'+gateway.address().port;
 });
 after(async()=>{
  if(gateway)await new Promise(r=>gateway.close(r));
@@ -59,4 +61,31 @@ test('private image, video and short processing through Gateway',async()=>{
  assert.equal((await get(a,badId,'/file')).status,404);
  const corrupt=await upload(a,'photo',Buffer.from([255,216,255,0,0]));assert.equal(corrupt.status,202);const corruptId=(await corrupt.json()).id;await worker();
  assert.equal((await (await get(a,corruptId)).json()).state,'failed');
+});
+
+test('channel media publish, Range, private asset, bans and deletion',async()=>{
+ const a=await account(),b=await account();
+ const response=await upload(a,'short',await readFile(join(root,'fixture.mp4')));
+ assert.equal(response.status,202);const asset=await response.json();
+ const call=(u,method,path,body,headers={})=>fetch(base+path,{method,headers:{...auth(u),...(body?{'content-type':'application/json'}:{}),...headers},body:body?JSON.stringify(body):undefined});
+ const channel=await call(a,'POST','/v1/channels',{name:'Synthetic shorts',kind:'shorts'});assert.equal(channel.status,201);
+ const p='/v1/channels/'+(await channel.json()).id;
+ const draft=await call(a,'POST',p+'/entries',{kind:'short',section:'shorts',title:'Test',text:''});assert.equal(draft.status,201);
+ const q=p+'/entries/'+(await draft.json()).id;
+ assert.equal((await call(a,'PUT',q+'/publish-media',{assetId:asset.id})).status,404);
+ await worker();
+ assert.equal((await call(b,'PUT',q+'/publish-media',{assetId:asset.id})).status,403);
+ assert.equal((await call(b,'GET',q+'/media/file')).status,404);
+ const published=await call(a,'PUT',q+'/publish-media',{assetId:asset.id});assert.equal(published.status,200);assert.equal((await published.json()).hasMedia,true);
+ assert.equal((await call(a,'PUT',q+'/publish-media',{assetId:asset.id})).status,200);
+ assert.equal((await get(b,asset.id,'/file')).status,404);
+ const part=await call(b,'GET',q+'/media/file',null,{range:'bytes=0-15'});assert.equal(part.status,206);assert.match(part.headers.get('content-range'),/^bytes 0-15\//);assert.equal((await part.arrayBuffer()).byteLength,16);
+ const thumb=await call(b,'GET',q+'/media/thumbnail');assert.equal(thumb.status,200);await thumb.arrayBuffer();
+ const comment=await call(b,'POST',q+'/comments',{text:'Synthetic'});assert.equal(comment.status,201);const {id:commentId}=await comment.json();
+ assert.equal((await call(a,'POST',p+'/bans/add',{commentId})).status,204);
+ assert.equal((await call(b,'GET',q+'/media/file')).status,404);
+ assert.equal((await call(a,'POST',p+'/bans/remove',{commentId})).status,204);
+ assert.equal((await call(a,'DELETE',q)).status,204);
+ assert.equal((await call(b,'GET',q+'/media/file')).status,404);
+ assert.equal((await fetch(base+'/internal/v1/channel-claims/'+q.split('/').at(-1)+'/'+asset.id+'/file')).status,404);
 });

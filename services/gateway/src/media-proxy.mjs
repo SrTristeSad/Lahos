@@ -3,13 +3,15 @@ import {pipeline} from 'node:stream/promises';
 const MAX=32*1024*1024;
 const asset=/^\/v1\/media\/assets\/[0-9a-f-]{36}(?:\/(?:file|thumbnail))?$/i;
 const channelFile=/^\/v1\/channels\/[0-9a-f-]{36}\/entries\/[0-9a-f-]{36}\/media\/(file|thumbnail)$/i;
-export function createMediaProxy(upstream,channels){
+const groupFile=/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/messages\/[0-9a-f-]{36}\/media\/(file|thumbnail)$/i;
+export function createMediaProxy(upstream,channels,messenger){
  let active=0;
  return async(req,res,requestId)=>{
   const raw=req.url??'';
   const upload=req.method==='POST'&&raw==='/v1/media/assets';
   const fromChannel=req.method==='GET'&&channelFile.test(raw);
-  if(!upload&&!fromChannel&&!(req.method==='GET'&&asset.test(raw)))return false;
+  const fromGroup=req.method==='GET'&&groupFile.test(raw);
+  if(!upload&&!fromGroup&&!fromChannel&&!(req.method==='GET'&&asset.test(raw)))return false;
   const reply=(status,message)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({message}));};
   if(active>=8){reply(429,'Media capacity reached');return true;}
   const headers={'x-request-id':requestId};
@@ -23,7 +25,7 @@ export function createMediaProxy(upstream,channels){
   const onClose=()=>{if(!res.writableFinished)abort.abort();};
   res.once('close',onClose);
   try{
-   const response=await fetch(new URL(raw,fromChannel?channels:upstream),{method:req.method,headers,...(upload?{body:req,duplex:'half'}:{}),redirect:'error',signal:AbortSignal.any([abort.signal,AbortSignal.timeout(60000)])});
+   const response=await fetch(new URL(raw,fromGroup?messenger:fromChannel?channels:upstream),{method:req.method,headers,...(upload?{body:req,duplex:'half'}:{}),redirect:'error',signal:AbortSignal.any([abort.signal,AbortSignal.timeout(60000)])});
    if(response.status>=500){await response.body?.cancel();reply(502,'Media service unavailable');return true;}
    const h={'content-type':response.headers.get('content-type')??'application/octet-stream','cache-control':'no-store','x-content-type-options':'nosniff'};
    const length=response.headers.get('content-length');

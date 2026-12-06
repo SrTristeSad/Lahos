@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {once} from 'node:events';
 import {createGateway} from '../../gateway/src/gateway.mjs';
 const run=promisify(execFile);
-const identity='http://127.0.0.1:4193',media='http://127.0.0.1:4198',channels='http://127.0.0.1:4197',trust='http://127.0.0.1:4194',children=[];
+const identity='http://127.0.0.1:4193',media='http://127.0.0.1:4198',channels='http://127.0.0.1:4197',trust='http://127.0.0.1:4194',messenger='http://127.0.0.1:4196',children=[];
 let root,gateway,base,env;
 async function start(args,extra,health){
  const c=spawn(process.execPath,args,{env:{...process.env,...extra},stdio:'inherit'});children.push(c);
@@ -18,12 +18,13 @@ async function start(args,extra,health){
 }
 before(async()=>{
  root=await mkdtemp(join(tmpdir(),'lahos-media-'));
- env={...process.env,DATABASE_URL:process.env.MEDIA_DATABASE_URL,MEDIA_ROOT:root,PORT:'4198',HOST:'127.0.0.1',IDENTITY_URL:identity,IDENTITY_MEDIA_KEY:'f'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true',ALLOW_CHANNEL_MEDIA_DEV:'true',CHANNELS_MEDIA_KEY:'9'.repeat(64)};
- await start(['../identity/dist/main.js'],{PORT:'4193',HOST:'127.0.0.1',SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MEDIA:'f'.repeat(64),SERVICE_KEY_TRUST:'a'.repeat(64),SERVICE_KEY_CHANNELS:'e'.repeat(64)},identity+'/v1/health');
+ env={...process.env,DATABASE_URL:process.env.MEDIA_DATABASE_URL,MEDIA_ROOT:root,PORT:'4198',HOST:'127.0.0.1',IDENTITY_URL:identity,IDENTITY_MEDIA_KEY:'f'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true',ALLOW_CHANNEL_MEDIA_DEV:'true',CHANNELS_MEDIA_KEY:'9'.repeat(64),MESSENGER_MEDIA_KEY:'8'.repeat(64),ALLOW_GROUP_MEDIA_DEV:'true'};
+ await start(['../identity/dist/main.js'],{PORT:'4193',HOST:'127.0.0.1',SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MEDIA:'f'.repeat(64),SERVICE_KEY_TRUST:'a'.repeat(64),SERVICE_KEY_CHANNELS:'e'.repeat(64),SERVICE_KEY_MESSENGER:'d'.repeat(64)},identity+'/v1/health');
  await start(['src/main.mjs'],env,media+'/health');
- await start(['../trust/src/main.mjs'],{PORT:'4194',HOST:'127.0.0.1',DATABASE_URL:process.env.TRUST_DATABASE_URL,IDENTITY_URL:identity,IDENTITY_TRUST_KEY:'a'.repeat(64),CALLER_KEY_CHANNELS:'c'.repeat(64)},trust+'/health');
+ await start(['../trust/src/main.mjs'],{PORT:'4194',HOST:'127.0.0.1',DATABASE_URL:process.env.TRUST_DATABASE_URL,IDENTITY_URL:identity,IDENTITY_TRUST_KEY:'a'.repeat(64),CALLER_KEY_CHANNELS:'c'.repeat(64),CALLER_KEY_MESSENGER:'7'.repeat(64)},trust+'/health');
  await start(['../channels/src/main.mjs'],{PORT:'4197',HOST:'127.0.0.1',DATABASE_URL:process.env.CHANNELS_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,MEDIA_URL:media,IDENTITY_CHANNELS_KEY:'e'.repeat(64),TRUST_CHANNELS_KEY:'c'.repeat(64),CHANNELS_MEDIA_KEY:'9'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true',ALLOW_CHANNEL_MEDIA_DEV:'true'},channels+'/health');
- gateway=createGateway({identityUrl:identity,mediaUrl:media,channelsUrl:channels});gateway.listen(0,'127.0.0.1');await once(gateway,'listening');base='http://127.0.0.1:'+gateway.address().port;
+ await start(['../messenger/src/main.mjs'],{PORT:'4196',HOST:'127.0.0.1',DATABASE_URL:process.env.MESSENGER_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,MEDIA_URL:media,IDENTITY_MESSENGER_KEY:'d'.repeat(64),TRUST_MESSENGER_KEY:'7'.repeat(64),MESSENGER_MEDIA_KEY:'8'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true',ALLOW_GROUP_MEDIA_DEV:'true'},messenger+'/health');
+ gateway=createGateway({identityUrl:identity,mediaUrl:media,channelsUrl:channels,messengerUrl:messenger});gateway.listen(0,'127.0.0.1');await once(gateway,'listening');base='http://127.0.0.1:'+gateway.address().port;
 });
 after(async()=>{
  if(gateway)await new Promise(r=>gateway.close(r));
@@ -88,4 +89,37 @@ test('channel media publish, Range, private asset, bans and deletion',async()=>{
  assert.equal((await call(a,'DELETE',q)).status,204);
  assert.equal((await call(b,'GET',q+'/media/file')).status,404);
  assert.equal((await fetch(base+'/internal/v1/channel-claims/'+q.split('/').at(-1)+'/'+asset.id+'/file')).status,404);
+});
+
+test('group gallery uses original message and respects approval and ban',async()=>{
+ const a=await account(),b=await account(),viewer=await account(),outsider=await account();
+ const request=(u,method,path,body)=>fetch(base+path,{method,headers:{...auth(u),...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+ const group=await request(a,'POST','/v1/messenger/groups',{name:'Gallery test'});assert.equal(group.status,201);
+ const p='/v1/messenger/groups/'+(await group.json()).id;
+ const call=(u,method,path,body)=>request(u,method,p+path,body);
+ assert.equal((await call(b,'POST','/join')).status,204);
+ assert.equal((await call(viewer,'POST','/join')).status,204);
+ assert.equal((await call(a,'PUT','/settings',{presentationRequired:false,moderationMode:'media_review'})).status,204);
+ assert.equal((await call(b,'POST','/messages',{text:'Plain text'})).status,201);
+ const up=await upload(b,'photo',await readFile(join(root,'fixture.png')));assert.equal(up.status,202);const asset=await up.json();await worker();
+ const body={messageId:randomUUID(),assetId:asset.id,kind:'photo',text:''};
+ assert.equal((await call(a,'POST','/media-messages',body)).status,404);
+ const created=await call(b,'POST','/media-messages',body);assert.equal(created.status,201);const msg=await created.json();
+ assert.equal(msg.reviewState,'pending');assert.equal(msg.mediaKind,'photo');
+ assert.equal((await call(b,'POST','/media-messages',body)).status,200);
+ assert.equal((await (await call(viewer,'GET','/gallery?kind=photo')).json()).items.length,0);
+ const path='/messages/'+msg.id;
+ assert.equal((await call(viewer,'GET',path+'/media/file')).status,404);
+ const preview=await call(a,'GET',path+'/media/file');assert.equal(preview.status,200);await preview.arrayBuffer();
+ assert.equal((await call(a,'POST','/moderation/messages/'+msg.id,{decision:'approved'})).status,204);
+ const gallery=await (await call(viewer,'GET','/gallery?kind=photo')).json();assert.equal(gallery.items[0].id,msg.id);
+ assert.equal((await call(viewer,'PUT',path+'/like')).status,204);
+ const general=await (await call(a,'GET','/messages')).json();assert.equal(general.items.find(x=>x.id===msg.id).likes,1);
+ assert.equal((await (await call(a,'GET','/gallery?kind=photo')).json()).items[0].likes,1);
+ assert.equal((await (await call(a,'GET','/gallery?kind=video')).json()).items.length,0);
+ const collection=await call(a,'POST','/collections',{name:'Photos',kind:'photo',keyword:null});assert.equal(collection.status,201);
+ assert.equal((await (await call(viewer,'GET','/collections/'+(await collection.json()).id)).json()).items[0].id,msg.id);
+ assert.equal((await call(outsider,'GET',path+'/media/file')).status,404);
+ assert.equal((await call(a,'POST','/bans/add',{targetProfileId:viewer.id})).status,204);
+ assert.equal((await call(viewer,'GET',path+'/media/file')).status,403);
 });

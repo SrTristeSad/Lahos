@@ -5,7 +5,7 @@ if(!process.env.DATABASE_URL)throw new Error('DATABASE_URL is required');
 const pool=new Pool({connectionString:process.env.DATABASE_URL,max:5});
 const allowUnverified=process.env.NODE_ENV!=='production'&&process.env.ALLOW_UNVERIFIED_DEV==='true';
 const events={};
-const app=createMessenger({pool,identityUrl:process.env.IDENTITY_URL??'http://127.0.0.1:4101',trustUrl:process.env.TRUST_URL??'http://127.0.0.1:4102',identityKey:process.env.IDENTITY_MESSENGER_KEY,trustKey:process.env.TRUST_MESSENGER_KEY,allowUnverified,events});
+const app=createMessenger({pool,identityUrl:process.env.IDENTITY_URL??'http://127.0.0.1:4101',trustUrl:process.env.TRUST_URL??'http://127.0.0.1:4102',identityKey:process.env.IDENTITY_MESSENGER_KEY,trustKey:process.env.TRUST_MESSENGER_KEY,allowUnverified,events,mediaUrl:process.env.MEDIA_URL,mediaKey:process.env.MESSENGER_MEDIA_KEY,allowGroupMedia:process.env.NODE_ENV!=='production'&&process.env.ALLOW_GROUP_MEDIA_DEV==='true'});
 const server=app.listen(Number(process.env.PORT??4104),process.env.HOST??'127.0.0.1');
 const closeRealtime=attachRealtime(server,events);
 server.requestTimeout=15000;server.headersTimeout=10000;

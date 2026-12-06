@@ -24,6 +24,8 @@ const socialRoutes=[
  ['POST',/^\/v1\/social\/blocks\/(add|remove)$/]
 ];
 const messengerRoutes=[
+ ['POST',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/media-messages$/i],
+ ['GET',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/gallery$/i],
  ['GET',/^\/v1\/messenger\/direct$/],
  ['POST',/^\/v1\/messenger\/direct$/],
  ['GET',/^\/v1\/messenger\/direct\/[0-9a-f-]{36}\/messages$/i],
@@ -62,7 +64,7 @@ const json = (res,status,body) => {
 export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',messengerUrl='http://127.0.0.1:4104',channelsUrl='http://127.0.0.1:4105',mediaUrl='http://127.0.0.1:4106',timeoutMs=10000}={}) {
  const identity=new URL(identityUrl),social=new URL(socialUrl),messenger=new URL(messengerUrl),channels=new URL(channelsUrl),media=new URL(mediaUrl);
  for(const u of [identity,social,messenger,channels,media])if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');
- const mediaProxy=createMediaProxy(media,channels);
+ const mediaProxy=createMediaProxy(media,channels,messenger);
  const server=http.createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
   const requestId=randomUUID();
   res.setHeader('x-request-id',requestId);

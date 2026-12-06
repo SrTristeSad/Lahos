@@ -4,7 +4,7 @@ import {prepareRoot} from './storage.mjs';
 if(!process.env.DATABASE_URL)throw new Error('DATABASE_URL is required');
 const root=await prepareRoot(process.env.MEDIA_ROOT);
 const pool=new Pool({connectionString:process.env.DATABASE_URL,max:5});
-const app=createMedia({pool,root,identityUrl:process.env.IDENTITY_URL??'http://127.0.0.1:4101',identityKey:process.env.IDENTITY_MEDIA_KEY,channelKey:process.env.CHANNELS_MEDIA_KEY,allowChannelMedia:process.env.NODE_ENV!=='production'&&process.env.ALLOW_CHANNEL_MEDIA_DEV==='true',allowUnverified:process.env.NODE_ENV!=='production'&&process.env.ALLOW_UNVERIFIED_DEV==='true'});
+const app=createMedia({pool,root,identityUrl:process.env.IDENTITY_URL??'http://127.0.0.1:4101',identityKey:process.env.IDENTITY_MEDIA_KEY,channelKey:process.env.CHANNELS_MEDIA_KEY,allowChannelMedia:process.env.NODE_ENV!=='production'&&process.env.ALLOW_CHANNEL_MEDIA_DEV==='true',groupKey:process.env.MESSENGER_MEDIA_KEY,allowGroupMedia:process.env.NODE_ENV!=='production'&&process.env.ALLOW_GROUP_MEDIA_DEV==='true',allowUnverified:process.env.NODE_ENV!=='production'&&process.env.ALLOW_UNVERIFIED_DEV==='true'});
 const server=app.listen(Number(process.env.PORT??4106),process.env.HOST??'127.0.0.1');
 server.requestTimeout=60000;server.headersTimeout=10000;
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>server.close(async()=>{await pool.end();process.exit(0);}));

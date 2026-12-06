@@ -1,0 +1,11 @@
+BEGIN;
+ALTER TABLE messages ADD COLUMN asset_id uuid UNIQUE, ADD COLUMN media_kind text CHECK(media_kind IN ('photo','video'));
+ALTER TABLE messages DROP CONSTRAINT messages_body_check;
+ALTER TABLE messages ADD CONSTRAINT messages_body_check CHECK(char_length(body)<=4000 AND (char_length(body)>0 OR asset_id IS NOT NULL));
+ALTER TABLE messages ADD CONSTRAINT messages_media_pair CHECK((asset_id IS NULL AND media_kind IS NULL) OR (asset_id IS NOT NULL AND media_kind IS NOT NULL));
+ALTER TABLE groups DROP CONSTRAINT groups_moderation_mode_check;
+ALTER TABLE groups ADD CONSTRAINT groups_moderation_mode_check CHECK(moderation_mode IN ('free','review','media_review'));
+ALTER TABLE group_collections DROP CONSTRAINT group_collections_kind_check;
+ALTER TABLE group_collections ADD CONSTRAINT group_collections_kind_check CHECK(kind IN ('text','keyword','highlights','photo','video','media'));
+CREATE INDEX messages_media_gallery ON messages(group_id,media_kind,created_at DESC,id DESC) WHERE review_state='approved' AND asset_id IS NOT NULL;
+COMMIT;

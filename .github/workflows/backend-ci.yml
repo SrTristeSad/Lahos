@@ -86,6 +86,10 @@ jobs:
         working-directory: services/messenger
         env:
           MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
+      - run: psql "$MESSENGER_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/004_group_media.sql
+        working-directory: services/messenger
+        env:
+          MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
       - run: npm test
         working-directory: services/messenger
         env:
@@ -119,11 +123,16 @@ jobs:
         working-directory: services/media
         env:
           MEDIA_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_media_test
+      - run: psql "$MEDIA_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/003_group_claims.sql
+        working-directory: services/media
+        env:
+          MEDIA_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_media_test
       - run: npm test
         working-directory: services/media
         env:
           MEDIA_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_media_test
           CHANNELS_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_channels_test
+          MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
           TRUST_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_trust_test
   gateway-test:
     runs-on: ubuntu-latest

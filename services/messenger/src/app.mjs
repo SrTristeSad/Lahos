@@ -1,6 +1,8 @@
 import express from 'express';
 import {installDirect} from './direct.mjs';
 import {randomUUID} from 'node:crypto';
+import {Readable} from 'node:stream';
+import {pipeline} from 'node:stream/promises';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,hex=/^[0-9a-f]{64}$/;
 class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}
 function id(v){if(typeof v!=='string'||!uuid.test(v))throw new ApiError(400,'Invalid identifier');return v.toLowerCase();}
@@ -9,9 +11,10 @@ function field(body,key,max){
  const value=body[key].trim();if(!value||value.length>max)throw new ApiError(400,'Invalid length');return value;
 }
 function url(v){const u=new URL(v);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid dependency URL');return u;}
-const dto=r=>({reviewState:r.review_state,id:r.id,groupId:r.group_id,profileId:r.author_profile_id,text:r.body,parentId:r.parent_id,createdAt:r.created_at,...(r.likes!==undefined?{likes:r.likes,replies:r.replies,liked:r.liked}: {})});
-export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,events={}}){
- const identity=url(identityUrl),trust=url(trustUrl);
+const dto=r=>({reviewState:r.review_state,mediaKind:r.media_kind??null,id:r.id,groupId:r.group_id,profileId:r.author_profile_id,text:r.body,parentId:r.parent_id,createdAt:r.created_at,...(r.likes!==undefined?{likes:r.likes,replies:r.replies,liked:r.liked}: {})});
+export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,events={},mediaUrl='http://127.0.0.1:4106',mediaKey,allowGroupMedia=false}){
+ const identity=url(identityUrl),trust=url(trustUrl),media=url(mediaUrl);
+ if(allowGroupMedia&&!hex.test(mediaKey??''))throw new Error('Missing Media credential');
  if(!hex.test(identityKey??'')||!hex.test(trustKey??''))throw new Error('Missing credentials');
  const app=express();app.disable('x-powered-by');app.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});app.use(express.json({limit:'32kb'}));
  app.get('/health',async(req,res)=>{await pool.query('SELECT 1');res.json({status:'ok',service:'messenger'});});
@@ -110,7 +113,8 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   const filter=" FROM messages m WHERE m.group_id=$1 AND m.review_state='approved' AND m.parent_id IS NOT DISTINCT FROM $2::uuid AND ($3::uuid IS NULL OR (m.created_at,m.id)<(SELECT created_at,id FROM messages WHERE id=$3 AND group_id=$1))";
   // Highlight ordering uses a bounded recent candidate set and ranks in JS.
   const keyword=collection?.kind==='keyword'?collection.keyword:null;
-  const {rows}=await pool.query(stats+filter+" AND ($5::text IS NULL OR strpos(lower(m.body),lower($5))>0) ORDER BY m.created_at DESC,m.id DESC LIMIT "+(highlight?100:20),[a.groupId,parentId,highlight?null:cursor,a.subject,keyword]);
+  const mediaFilter=collection?.kind??null;
+  const {rows}=await pool.query(stats+filter+" AND ($5::text IS NULL OR strpos(lower(m.body),lower($5))>0) AND ($6::text IS NULL OR $6 NOT IN ('text','photo','video','media') OR ($6='text' AND m.asset_id IS NULL) OR ($6='media' AND m.asset_id IS NOT NULL) OR m.media_kind=$6) AND ($7::boolean OR m.asset_id IS NULL) ORDER BY m.created_at DESC,m.id DESC LIMIT "+(highlight?100:20),[a.groupId,parentId,highlight?null:cursor,a.subject,keyword,mediaFilter,allowGroupMedia]);
   const visible=await Promise.all(rows.map(async r=>!(await blocked(a,r.author_profile_id))));
   let items=rows.filter((_,i)=>visible[i]);
   if(highlight)items=items.filter(r=>Date.now()-new Date(r.created_at).getTime()<7*86400000&&r.likes+r.replies>0).sort((a,b)=>(b.likes+3*b.participants+Math.min(b.replies,5))-(a.likes+3*a.participants+Math.min(a.replies,5))).slice(0,20);
@@ -145,7 +149,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   const a=await member(req);moderator(a);
   exact(req.body,['presentationRequired','moderationMode']);
   const {presentationRequired,moderationMode}=req.body;
-  if(typeof presentationRequired!=='boolean'||!['free','review'].includes(moderationMode))throw new ApiError(400,'Invalid settings');
+  if(typeof presentationRequired!=='boolean'||!['free','review','media_review'].includes(moderationMode))throw new ApiError(400,'Invalid settings');
   await pool.query('UPDATE groups SET presentation_required=$1,moderation_mode=$2 WHERE id=$3',[presentationRequired,moderationMode,a.groupId]);
   // Do not retroactively gate existing members. When disabled, release only
   // members awaiting an introduction, not any ban maintained by Trust.
@@ -215,7 +219,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   exact(req.body,['name','kind','keyword']);
   const {kind,keyword}=req.body;
   const name=typeof req.body.name==='string'?req.body.name.trim():'';
-  if(!name||name.length>80||!['text','keyword','highlights'].includes(kind)||(kind==='keyword'?(typeof keyword!=='string'||!keyword.trim()||keyword.trim().length>80):keyword!==null))throw new ApiError(400,'Invalid collection');
+  if(!name||name.length>80||!['text','keyword','highlights','photo','video','media'].includes(kind)||(kind==='keyword'?(typeof keyword!=='string'||!keyword.trim()||keyword.trim().length>80):keyword!==null))throw new ApiError(400,'Invalid collection');
   const c=await pool.connect();
   try{
    await c.query('BEGIN');await c.query('SELECT id FROM groups WHERE id=$1 FOR UPDATE',[a.groupId]);
@@ -241,6 +245,59 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   if(!target||target.profileId!==profileId||(target.ageVerified!==true&&!allowUnverified))throw new ApiError(404,'Conversation unavailable');
  }
  installDirect(app,{pool,actor,blocked,targetActive,id,field,ApiError,events});
+
+ app.get('/v1/messenger/groups/:groupId/gallery',async(req,res)=>{
+  if(!allowGroupMedia)throw new ApiError(404,'Gallery unavailable');
+  const kind=req.query.kind??'media';
+  if(!['photo','video','media'].includes(kind))throw new ApiError(400,'Invalid gallery kind');
+  return list(req,res,null,false,{kind});
+ });
+ app.post('/v1/messenger/groups/:groupId/media-messages',async(req,res)=>{
+  if(!allowGroupMedia)throw new ApiError(403,'Media disabled');
+  const a=await member(req);exact(req.body,['messageId','assetId','kind','text']);
+  const messageId=id(req.body.messageId),assetId=id(req.body.assetId),kind=req.body.kind;
+  if(!['photo','video'].includes(kind)||typeof req.body.text!=='string'||req.body.text.length>4000)throw new ApiError(400,'Invalid media message');
+  const body=req.body.text.trim();
+  const existing=await pool.query('SELECT * FROM messages WHERE id=$1',[messageId]);
+  function same(r){return r.group_id===a.groupId&&r.author_subject===a.subject&&r.author_profile_id===a.profileId&&r.asset_id===assetId&&r.media_kind===kind&&r.body===body;}
+  if(existing.rowCount){if(!same(existing.rows[0]))throw new ApiError(409,'Message ID unavailable');return res.status(200).json(dto(existing.rows[0]));}
+  let claim;
+  try{claim=await fetch(new URL('/internal/v1/group-claims',media),{method:'POST',headers:{authorization:a.auth,'x-profile-id':a.profileId,'x-service-key':mediaKey,'content-type':'application/json'},body:JSON.stringify({assetId,entryId:messageId,kind}),redirect:'error',signal:AbortSignal.timeout(5000)});}catch{throw new ApiError(503,'Media unavailable');}
+  if([400,401,403,404,409].includes(claim.status))throw new ApiError(claim.status,'Asset unavailable');
+  if(!claim.ok)throw new ApiError(503,'Media unavailable');
+  const meta=await claim.json();if(meta.id!==assetId||meta.kind!==kind||meta.state!=='ready')throw new ApiError(503,'Invalid media response');
+  const {rows}=await pool.query("INSERT INTO messages(id,group_id,author_profile_id,author_subject,body,asset_id,media_kind,review_state) SELECT $1,g.id,$3,$4,$5,$6,$7,CASE WHEN g.moderation_mode IN ('review','media_review') AND m.role='member' THEN 'pending' ELSE 'approved' END FROM groups g JOIN memberships m ON m.group_id=g.id AND m.subject=$4 AND m.profile_id=$3 WHERE g.id=$2 AND m.presentation_state IN ('approved','not_required') ON CONFLICT DO NOTHING RETURNING messages.*",[messageId,a.groupId,a.profileId,a.subject,body,assetId,kind]);
+  if(!rows[0]){
+   const prior=await pool.query('SELECT * FROM messages WHERE id=$1',[messageId]);
+   if(!prior.rowCount||!same(prior.rows[0]))throw new ApiError(409,'Message unavailable');return res.status(200).json(dto(prior.rows[0]));
+  }
+  res.status(201).json(dto(rows[0]));
+  if(rows[0].review_state==='approved')events.publishGroup?.(a.groupId,messageId,a.profileId);
+ });
+ for(const type of ['file','thumbnail'])app.get('/v1/messenger/groups/:groupId/messages/:messageId/media/'+type,async(req,res)=>{
+  if(!allowGroupMedia)throw new ApiError(404,'Media unavailable');
+  const a=await member(req);
+  const {rows}=await pool.query('SELECT * FROM messages WHERE id=$1 AND group_id=$2',[id(req.params.messageId),a.groupId]);
+  const en=rows[0];
+  if(!en||!en.asset_id||(type==='thumbnail'&&en.media_kind==='photo'))throw new ApiError(404,'Media unavailable');
+  // Pending content is available for review only, never through the gallery.
+  if(en.review_state!=='approved'&&!(en.review_state==='pending'&&(en.author_subject===a.subject||['owner','admin'].includes(a.role))))throw new ApiError(404,'Media unavailable');
+  if(en.review_state==='approved'&&await blocked(a,en.author_profile_id))throw new ApiError(404,'Media unavailable');
+  const range=req.get('range');
+  if(range&&!/^bytes=(?:[0-9]{1,16}-[0-9]{0,16}|-[0-9]{1,16})$/.test(range))throw new ApiError(400,'Invalid range');
+  const controller=new AbortController(),close=()=>{if(!res.writableFinished)controller.abort();};res.once('close',close);
+  try{
+   const response=await fetch(new URL('/internal/v1/group-claims/'+en.id+'/'+en.asset_id+'/'+type,media),{headers:{'x-service-key':mediaKey,...(range?{range}:{})},redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(60000)])});
+   if(response.status===416){const value=response.headers.get('content-range');if(value)res.set('Content-Range',value);res.status(416).end();return;}
+   if(response.status===404)throw new ApiError(404,'Media unavailable');
+   if(![200,206].includes(response.status)||!response.body)throw new ApiError(503,'Media unavailable');
+   const expected=type==='thumbnail'||en.media_kind==='photo'?'image/jpeg':'video/mp4';
+   if(response.headers.get('content-type')?.split(';')[0]!==expected)throw new ApiError(503,'Invalid media response');
+   res.set('Content-Type',expected);res.set('X-Content-Type-Options','nosniff');
+   for(const header of ['content-length','content-range','accept-ranges']){const v=response.headers.get(header);if(v)res.set(header,v);}
+   res.status(response.status);await pipeline(Readable.fromWeb(response.body),res);
+  }finally{res.removeListener('close',close);}
+ });
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{if(res.headersSent)return next(err);if(err instanceof ApiError)return res.status(err.status).json({message:err.message});if(err.type==='entity.too.large')return res.status(413).json({message:'Request too large'});if(err.type==='entity.parse.failed')return res.status(400).json({message:'Invalid JSON'});res.status(503).json({message:'Messenger unavailable'});});
  return app;

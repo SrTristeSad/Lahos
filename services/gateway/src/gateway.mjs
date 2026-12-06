@@ -57,14 +57,15 @@ const channelRoutes=[
  ['GET',/^\/v1\/channels\/[0-9a-f-]{36}\/entries\/[0-9a-f-]{36}(?:\/comments)?$/i],
  ['POST',/^\/v1\/channels\/[0-9a-f-]{36}\/entries\/[0-9a-f-]{36}\/comments$/i]
 ];
+const discoveryRoutes=[['GET',/^\/v1\/discovery\/(shorts|channels)$/]];
 const MAX_BODY = 65536;
 const json = (res,status,body) => {
  res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
  res.end(JSON.stringify(body));
 };
-export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',messengerUrl='http://127.0.0.1:4104',channelsUrl='http://127.0.0.1:4105',mediaUrl='http://127.0.0.1:4106',timeoutMs=10000}={}) {
- const identity=new URL(identityUrl),social=new URL(socialUrl),messenger=new URL(messengerUrl),channels=new URL(channelsUrl),media=new URL(mediaUrl);
- for(const u of [identity,social,messenger,channels,media])if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');
+export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',messengerUrl='http://127.0.0.1:4104',channelsUrl='http://127.0.0.1:4105',mediaUrl='http://127.0.0.1:4106',discoveryUrl='http://127.0.0.1:4107',timeoutMs=10000}={}) {
+ const identity=new URL(identityUrl),social=new URL(socialUrl),messenger=new URL(messengerUrl),channels=new URL(channelsUrl),media=new URL(mediaUrl),discovery=new URL(discoveryUrl);
+ for(const u of [identity,social,messenger,channels,media,discovery])if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');
  const mediaProxy=createMediaProxy(media,channels,messenger);
  const server=http.createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
   const requestId=randomUUID();
@@ -79,9 +80,10 @@ export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='ht
   const identityMatch=routes.some(([method,re])=>method===req.method&&re.test(raw));
   const messengerMatch=messengerRoutes.some(([method,re])=>method===req.method&&re.test(path));
   const channelMatch=channelRoutes.some(([method,re])=>method===req.method&&re.test(path));
-  if(!channelMatch&&!messengerMatch&&!socialMatch&&!identityMatch)return json(res,404,{message:'Route not found'});
-  const upstream=channelMatch?channels:messengerMatch?messenger:socialMatch?social:identity;
-  const unavailable=channelMatch?'Channels service unavailable':messengerMatch?'Messenger service unavailable':socialMatch?'Social service unavailable':'Identity service unavailable';
+  const discoveryMatch=discoveryRoutes.some(([method,re])=>method===req.method&&re.test(raw));
+  if(!discoveryMatch&&!channelMatch&&!messengerMatch&&!socialMatch&&!identityMatch)return json(res,404,{message:'Route not found'});
+  const upstream=discoveryMatch?discovery:channelMatch?channels:messengerMatch?messenger:socialMatch?social:identity;
+  const unavailable=discoveryMatch?'Discovery service unavailable':channelMatch?'Channels service unavailable':messengerMatch?'Messenger service unavailable':socialMatch?'Social service unavailable':'Identity service unavailable';
   try {
    const chunks=[];let size=0;
    for await(const chunk of req){

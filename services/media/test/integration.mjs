@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {once} from 'node:events';
 import {createGateway} from '../../gateway/src/gateway.mjs';
 const run=promisify(execFile);
-const identity='http://127.0.0.1:4193',media='http://127.0.0.1:4198',channels='http://127.0.0.1:4197',trust='http://127.0.0.1:4194',messenger='http://127.0.0.1:4196',children=[];
+const identity='http://127.0.0.1:4193',media='http://127.0.0.1:4198',channels='http://127.0.0.1:4197',trust='http://127.0.0.1:4194',messenger='http://127.0.0.1:4196',discovery='http://127.0.0.1:4199',children=[];
 let root,gateway,base,env;
 async function start(args,extra,health){
  const c=spawn(process.execPath,args,{env:{...process.env,...extra},stdio:'inherit'});children.push(c);
@@ -24,7 +24,8 @@ before(async()=>{
  await start(['../trust/src/main.mjs'],{PORT:'4194',HOST:'127.0.0.1',DATABASE_URL:process.env.TRUST_DATABASE_URL,IDENTITY_URL:identity,IDENTITY_TRUST_KEY:'a'.repeat(64),CALLER_KEY_CHANNELS:'c'.repeat(64),CALLER_KEY_MESSENGER:'7'.repeat(64)},trust+'/health');
  await start(['../channels/src/main.mjs'],{PORT:'4197',HOST:'127.0.0.1',DATABASE_URL:process.env.CHANNELS_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,MEDIA_URL:media,IDENTITY_CHANNELS_KEY:'e'.repeat(64),TRUST_CHANNELS_KEY:'c'.repeat(64),CHANNELS_MEDIA_KEY:'9'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true',ALLOW_CHANNEL_MEDIA_DEV:'true'},channels+'/health');
  await start(['../messenger/src/main.mjs'],{PORT:'4196',HOST:'127.0.0.1',DATABASE_URL:process.env.MESSENGER_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,MEDIA_URL:media,IDENTITY_MESSENGER_KEY:'d'.repeat(64),TRUST_MESSENGER_KEY:'7'.repeat(64),MESSENGER_MEDIA_KEY:'8'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true',ALLOW_GROUP_MEDIA_DEV:'true'},messenger+'/health');
- gateway=createGateway({identityUrl:identity,mediaUrl:media,channelsUrl:channels,messengerUrl:messenger});gateway.listen(0,'127.0.0.1');await once(gateway,'listening');base='http://127.0.0.1:'+gateway.address().port;
+ await start(['../discovery/src/main.mjs'],{PORT:'4199',HOST:'127.0.0.1',CHANNELS_URL:channels},discovery+'/health');
+ gateway=createGateway({identityUrl:identity,mediaUrl:media,channelsUrl:channels,messengerUrl:messenger,discoveryUrl:discovery});gateway.listen(0,'127.0.0.1');await once(gateway,'listening');base='http://127.0.0.1:'+gateway.address().port;
 });
 after(async()=>{
  if(gateway)await new Promise(r=>gateway.close(r));
@@ -154,8 +155,10 @@ test('independent Shorts feed reuses entries, filters subscriptions and respects
  assert.ok(initial.items.every(x=>x.hasMedia&&!('assetId' in x)&&!('owner_subject' in x)));
  assert.equal(initial.items[0].mediaPath,p+'/entries/'+first+'/media/file');
  assert.equal((await feed('for-you',first)).items[0].id,second);
+ const recommendations=await call(viewer,'GET','/v1/discovery/shorts');assert.equal(recommendations.status,200);assert.deepEqual(new Set((await recommendations.json()).items.map(x=>x.id)),new Set([first,second]));
  assert.equal((await feed('following')).items.length,0);
  assert.equal((await call(viewer,'PUT',p+'/subscription')).status,204);
+ const suggestions=await call(viewer,'GET','/v1/discovery/channels');assert.equal(suggestions.status,200);assert.deepEqual((await suggestions.json()).items.map(x=>x.id),[q.split('/').at(-1)]);
  assert.deepEqual((await feed('following')).items.map(x=>x.id),[first]);
  const path=p+'/entries/'+first;
  assert.equal((await call(viewer,'PUT',path+'/like')).status,204);
@@ -166,6 +169,7 @@ test('independent Shorts feed reuses entries, filters subscriptions and respects
  const bytes=await call(viewer,'GET',item.mediaPath);assert.equal(bytes.status,200);await bytes.arrayBuffer();
  assert.equal((await call(creator,'POST',p+'/bans/add',{commentId})).status,204);
  assert.deepEqual((await feed('for-you')).items.map(x=>x.id),[second]);
+ const restricted=await call(viewer,'GET','/v1/discovery/shorts');assert.equal(restricted.status,200);assert.deepEqual((await restricted.json()).items.map(x=>x.id),[second]);
  assert.equal((await feed('following')).items.length,0);
  assert.equal((await call(viewer,'GET',item.mediaPath)).status,404);
  assert.equal((await call(creator,'POST',p+'/bans/remove',{commentId})).status,204);

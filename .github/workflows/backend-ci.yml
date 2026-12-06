@@ -138,6 +138,17 @@ jobs:
           CHANNELS_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_channels_test
           MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
           TRUST_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_trust_test
+  discovery-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/discovery
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
   gateway-test:
     runs-on: ubuntu-latest
     defaults:

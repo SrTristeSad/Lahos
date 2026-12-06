@@ -100,18 +100,20 @@ def database_metrics(databases):
                    FROM pg_stat_database WHERE datname IN ("""+names+""")));"""
     try:
         return pg_json(["runuser","-u","postgres","--","psql","-X","-qAt","-v","ON_ERROR_STOP=1","-d","postgres"],query,
-                       {"PATH":"/usr/bin:/bin","PGCONNECT_TIMEOUT":"3","PGOPTIONS":"-c statement_timeout=4000"})
+                       {"PATH":"/usr/bin:/bin","PGCONNECT_TIMEOUT":"3","PGOPTIONS":"-c statement_timeout=4000 -c default_transaction_read_only=on -c lock_timeout=1000"})
     except (OSError,ValueError,subprocess.SubprocessError):return None
 
 QUERIES={
  "media":"""SELECT json_build_object(
- 'queued',count(*) FILTER(WHERE state='queued'),
- 'processing',count(*) FILTER(WHERE state='processing'),
- 'ready',count(*) FILTER(WHERE state='ready'),
+ 'queued',count(*) FILTER(WHERE state='queued' AND classification<>'blocked'),
+ 'processing',count(*) FILTER(WHERE state='processing' AND classification<>'blocked'),
+ 'ready',count(*) FILTER(WHERE state='ready' AND classification<>'blocked'),
+ 'blocked',count(*) FILTER(WHERE classification='blocked'),
+ 'restricted',count(*) FILTER(WHERE classification='restricted'),
  'failed',count(*) FILTER(WHERE state='failed'),
  'pendingClassification',count(*) FILTER(WHERE state='ready' AND classification='pending'),
- 'oldestQueuedSeconds',coalesce(extract(epoch FROM now()-min(created_at) FILTER(WHERE state='queued'))::bigint,0),
- 'oldestProcessingSeconds',coalesce(extract(epoch FROM now()-min(updated_at) FILTER(WHERE state='processing'))::bigint,0)) FROM assets;""",
+ 'oldestQueuedSeconds',coalesce(extract(epoch FROM now()-min(created_at) FILTER(WHERE state='queued' AND classification<>'blocked'))::bigint,0),
+ 'oldestProcessingSeconds',coalesce(extract(epoch FROM now()-min(updated_at) FILTER(WHERE state='processing' AND classification<>'blocked'))::bigint,0)) FROM assets;""",
  "messenger":"""SELECT json_build_object('pending',count(*),
  'due',count(*) FILTER(WHERE next_attempt_at<=now()),
  'retried',count(*) FILTER(WHERE attempts>0),

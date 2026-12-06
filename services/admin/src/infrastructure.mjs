@@ -3,7 +3,7 @@ import {constants} from 'node:fs';
 const units=['identity','trust','media','media-worker','social','messenger','channels','discovery','notifications','admin','gateway'];
 const databases=units.filter(x=>!['media-worker','discovery','gateway'].includes(x)).map(x=>'lahos_'+x);
 const disks=['system','code','media','backup'];
-const queueFields={media:['queued','processing','ready','failed','pendingClassification','oldestQueuedSeconds','oldestProcessingSeconds'],messenger:['pending','due','retried','oldestSeconds'],trust:['open','escalated','oldestOpenSeconds']};
+const queueFields={media:['queued','processing','ready','failed','blocked','restricted','pendingClassification','oldestQueuedSeconds','oldestProcessingSeconds'],messenger:['pending','due','retried','oldestSeconds'],trust:['open','escalated','oldestOpenSeconds']};
 const states=['active','inactive','failed','activating','deactivating','reloading','maintenance','unknown','refreshing'];
 const alertCodes=['cpu_unavailable','cpu_high_sample','memory_unavailable','memory_high','disk_unavailable','disk_critical','disk_high','unit_not_active','api_unavailable','postgres_metrics_unavailable','connections_high','database_missing','queue_metrics_unavailable','media_queue_old','media_processing_old','notification_queue_old','maintenance_marker'];
 const resources=new Set(['host','postgres','lahos',...units,...databases,...disks]);

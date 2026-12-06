@@ -110,6 +110,18 @@ class SetupTests(unittest.TestCase):
             with patch.object(ctl,"ROOT",Path(d)),patch.object(ctl,"run",return_value=Mock(stdout="a"*40)),patch.object(ctl,"install") as install:
                 with self.assertRaises(ctl.Failure):ctl.fresh_setup(Path(d),"a"*40)
                 install.assert_not_called()
+    def test_setup_stops_at_existing_database(self):
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
+            base=Path(d)
+            for key in ("ROOT","CONFIG","MEDIA","RELEASES","UNITS"):
+                stack.enter_context(patch.object(ctl,key,base/key))
+            stack.enter_context(patch.object(ctl,"run",side_effect=[Mock(stdout="a"*40)]+[Mock(stdout="not-found") for _ in range(len(ctl.START_ORDER)+2)]))
+            stack.enter_context(patch.object(ctl,"host_check",return_value=0))
+            stack.enter_context(patch.object(ctl,"pg_admin",side_effect=["16","1"]))
+            install=stack.enter_context(patch.object(ctl,"install"))
+            with self.assertRaises(ctl.Failure):ctl.fresh_setup(base,"a"*40)
+            install.assert_not_called()
     def test_wrong_commit_refused(self):
         with patch.object(ctl,"run",return_value=Mock(stdout="a"*40)),patch.object(ctl,"install") as install:
             with self.assertRaises(ctl.Failure):ctl.fresh_setup(Path("/tmp"),"b"*40)

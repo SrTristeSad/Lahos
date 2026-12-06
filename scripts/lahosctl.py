@@ -165,8 +165,9 @@ def db_password(s, env):
     return match.group(1)
 
 def pg_admin(sql):
-    return run(["runuser","-u","postgres","--","psql","-X","-qAt","-v","ON_ERROR_STOP=1","-d","postgres"],
-               input=sql,text=True,capture_output=True).stdout.strip()
+    return run(["runuser","-u","postgres","--","/usr/bin/psql","-X","-w","-qAt","-v","ON_ERROR_STOP=1","-h","/var/run/postgresql","-p","5432","-d","postgres"],
+               env={"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LANG":"C.UTF-8","PGCONNECT_TIMEOUT":"5"},
+               input=sql,text=True,capture_output=True,timeout=60).stdout.strip()
 
 def db_query(s, env, sql):
     # Credentials are passed only to the child process environment, never argv.
@@ -330,11 +331,7 @@ def status():
         active=subprocess.run(["systemctl","is-active","lahos-"+s+".service"],capture_output=True,text=True).stdout.strip() or "unknown"
         health="-"
         if s in PORTS:
-            try:
-                with urllib.request.urlopen("http://127.0.0.1:"+str(PORTS[s])+HEALTH.get(s,"/health"),timeout=2) as res:
-                    health="ok" if res.status==200 else "failed"
-            except Exception:
-                health="failed"
+            health="ok" if monitor_tools.api_health(PORTS[s],HEALTH.get(s,"/health"))["ok"] else "failed"
         print(f"{s:16} {active:12} health={health}")
         ok=ok and active=="active" and health!="failed"
     return 0 if ok else 1

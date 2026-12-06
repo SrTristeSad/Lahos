@@ -54,6 +54,12 @@ export class IdentityService {
   if(!rows[0]) throw new NotFoundException();
   return {profileId:rows[0].id,ageVerified:!!rows[0].age_verified_at};
  }
+ async channelActor(auth:string|undefined,profileId:string|undefined,subjectKey:string){
+  const account=await this.account(auth);
+  const {rows}=await this.db.pool.query('SELECT p.id,a.age_verified_at FROM profiles p JOIN accounts a ON a.id=p.account_id JOIN preferences pref ON pref.account_id=a.id WHERE p.account_id=$1 AND p.deleted_at IS NULL AND p.id=coalesce($2::uuid,pref.interaction_profile_id)',[account,profileId??null]);
+  if(!rows[0]) throw new NotFoundException();
+  return {profileId:rows[0].id,ageVerified:!!rows[0].age_verified_at,subject:createHmac('sha256',subjectKey).update('channels:'+account).digest('hex')};
+ }
  async health(){await this.db.pool.query('SELECT 1');return {status:'ok',service:'identity'};}
  private token(auth?:string){
   const match=auth?.match(/^Bearer ([a-f0-9]{64})$/);

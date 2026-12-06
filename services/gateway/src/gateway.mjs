@@ -42,14 +42,24 @@ const messengerRoutes=[
  ['PUT',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/messages\/[0-9a-f-]{36}\/like$/i],
  ['DELETE',/^\/v1\/messenger\/groups\/[0-9a-f-]{36}\/messages\/[0-9a-f-]{36}\/like$/i]
 ];
+const channelRoutes=[
+ ['GET',/^\/v1\/channels$/],
+ ['POST',/^\/v1\/channels$/],
+ ['GET',/^\/v1\/channels\/[0-9a-f-]{36}(?:\/(entries|drafts))?$/i],
+ ['POST',/^\/v1\/channels\/[0-9a-f-]{36}\/(entries|bans\/(add|remove))$/i],
+ ['PUT',/^\/v1\/channels\/[0-9a-f-]{36}\/(subscription|entries\/[0-9a-f-]{36}\/like)$/i],
+ ['DELETE',/^\/v1\/channels\/[0-9a-f-]{36}\/(subscription|entries\/[0-9a-f-]{36}(?:\/like|\/comments\/[0-9a-f-]{36})?)$/i],
+ ['GET',/^\/v1\/channels\/[0-9a-f-]{36}\/entries\/[0-9a-f-]{36}(?:\/comments)?$/i],
+ ['POST',/^\/v1\/channels\/[0-9a-f-]{36}\/entries\/[0-9a-f-]{36}\/comments$/i]
+];
 const MAX_BODY = 65536;
 const json = (res,status,body) => {
  res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
  res.end(JSON.stringify(body));
 };
-export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',messengerUrl='http://127.0.0.1:4104',timeoutMs=10000}={}) {
- const identity=new URL(identityUrl),social=new URL(socialUrl),messenger=new URL(messengerUrl);
- for(const u of [identity,social,messenger])if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');
+export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',messengerUrl='http://127.0.0.1:4104',channelsUrl='http://127.0.0.1:4105',timeoutMs=10000}={}) {
+ const identity=new URL(identityUrl),social=new URL(socialUrl),messenger=new URL(messengerUrl),channels=new URL(channelsUrl);
+ for(const u of [identity,social,messenger,channels])if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');
  const server=http.createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
   const requestId=randomUUID();
   res.setHeader('x-request-id',requestId);
@@ -61,9 +71,10 @@ export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='ht
   const socialMatch=socialRoutes.some(([method,re])=>method===req.method&&re.test(path));
   const identityMatch=routes.some(([method,re])=>method===req.method&&re.test(raw));
   const messengerMatch=messengerRoutes.some(([method,re])=>method===req.method&&re.test(path));
-  if(!messengerMatch&&!socialMatch&&!identityMatch)return json(res,404,{message:'Route not found'});
-  const upstream=messengerMatch?messenger:socialMatch?social:identity;
-  const unavailable=messengerMatch?'Messenger service unavailable':socialMatch?'Social service unavailable':'Identity service unavailable';
+  const channelMatch=channelRoutes.some(([method,re])=>method===req.method&&re.test(path));
+  if(!channelMatch&&!messengerMatch&&!socialMatch&&!identityMatch)return json(res,404,{message:'Route not found'});
+  const upstream=channelMatch?channels:messengerMatch?messenger:socialMatch?social:identity;
+  const unavailable=channelMatch?'Channels service unavailable':messengerMatch?'Messenger service unavailable':socialMatch?'Social service unavailable':'Identity service unavailable';
   try {
    const chunks=[];let size=0;
    for await(const chunk of req){

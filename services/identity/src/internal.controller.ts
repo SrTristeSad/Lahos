@@ -7,6 +7,12 @@ class SocialActorInput { @IsOptional() @IsUUID() profileId?:string; }
 @Controller('internal/v1')
 export class InternalController {
  constructor(private readonly identity:IdentityService){}
+ @Post('channel-actor') @HttpCode(200)
+ channelActor(@Body() body:SocialActorInput,@Headers('authorization') auth?:string,@Headers('x-service-key') key?:string){
+  const expected=process.env.SERVICE_KEY_CHANNELS,subjectKey=process.env.SUBJECT_KEY;
+  if(!expected || !subjectKey || !/^[a-f0-9]{64}$/.test(expected) || !/^[a-f0-9]{64}$/.test(subjectKey) || !key || !/^[a-f0-9]{64}$/.test(key) || !timingSafeEqual(Buffer.from(key),Buffer.from(expected))) throw new UnauthorizedException();
+  return this.identity.channelActor(auth,body.profileId,subjectKey);
+ }
  @Post('public-target') @HttpCode(200)
  publicTarget(@Body() body:ResolveInput,@Headers('x-service-key') key?:string){
   const expected=process.env.SERVICE_KEY_SOCIAL;

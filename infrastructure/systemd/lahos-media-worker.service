@@ -1,0 +1,29 @@
+[Unit]
+Description=Lahos Media Worker
+After=network-online.target postgresql.service lahos-identity.service
+Wants=network-online.target
+[Service]
+Type=simple
+User=lahos
+Group=lahos
+WorkingDirectory=/opt/lahos/services/media
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/lahos/media.env
+ExecStart=/usr/bin/node src/worker.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+StateDirectory=lahos-media
+StateDirectoryMode=0700
+ProtectHome=true
+UMask=0077
+Nice=10
+CPUQuota=100%
+MemoryMax=1G
+LimitFSIZE=134217728
+TimeoutStopSec=240
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+[Install]
+WantedBy=multi-user.target

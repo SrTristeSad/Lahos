@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {createMediaProxy} from './media-proxy.mjs';
 import {attachRealtimeProxy} from './realtime-proxy.mjs';
 import { randomUUID } from 'node:crypto';
 
@@ -57,15 +58,17 @@ const json = (res,status,body) => {
  res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
  res.end(JSON.stringify(body));
 };
-export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',messengerUrl='http://127.0.0.1:4104',channelsUrl='http://127.0.0.1:4105',timeoutMs=10000}={}) {
- const identity=new URL(identityUrl),social=new URL(socialUrl),messenger=new URL(messengerUrl),channels=new URL(channelsUrl);
- for(const u of [identity,social,messenger,channels])if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');
+export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',messengerUrl='http://127.0.0.1:4104',channelsUrl='http://127.0.0.1:4105',mediaUrl='http://127.0.0.1:4106',timeoutMs=10000}={}) {
+ const identity=new URL(identityUrl),social=new URL(socialUrl),messenger=new URL(messengerUrl),channels=new URL(channelsUrl),media=new URL(mediaUrl);
+ for(const u of [identity,social,messenger,channels,media])if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');
+ const mediaProxy=createMediaProxy(media);
  const server=http.createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
   const requestId=randomUUID();
   res.setHeader('x-request-id',requestId);
   res.setHeader('x-content-type-options','nosniff');
   res.setHeader('cache-control','no-store');
   if(req.url==='/health' && req.method==='GET') return json(res,200,{status:'ok',service:'gateway'});
+  if(await mediaProxy(req,res,requestId))return;
   const raw=req.url??'';
   const path=raw.split('?')[0];
   const socialMatch=socialRoutes.some(([method,re])=>method===req.method&&re.test(path));

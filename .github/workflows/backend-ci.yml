@@ -225,7 +225,7 @@ jobs:
           node-version: '22'
       - run: find services -type f -name '*.mjs' -print0 | xargs -0 -r -n 1 node --check
   lahosctl-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16

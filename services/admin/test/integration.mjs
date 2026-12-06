@@ -14,7 +14,7 @@ test('separate admin auth, roles, audit and revocation',async()=>{
  const identity='http://127.0.0.1:4201',trust='http://127.0.0.1:4202',socialUrl='http://127.0.0.1:4203',key='d'.repeat(64);
  const child=spawn(process.execPath,['../identity/dist/main.js'],{env:{...process.env,HOST:'127.0.0.1',PORT:'4201',SERVICE_KEY_ADMIN:key,SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MESSENGER:'c'.repeat(64),SERVICE_KEY_TRUST:'a'.repeat(64),SERVICE_KEY_SOCIAL:'f'.repeat(64)},stdio:'inherit'});
  const children=[child];
- const app=await createAdmin({pool,identityUrl:identity,identityKey:key,trustUrl:trust,reportKey:'9'.repeat(64)}),server=app.listen(0,'127.0.0.1');await once(server,'listening');
+ const app=await createAdmin({pool,identityUrl:identity,identityKey:key,trustUrl:trust,reportKey:'9'.repeat(64),moderation:{social:{url:socialUrl,key:'6'.repeat(64)}}}),server=app.listen(0,'127.0.0.1');await once(server,'listening');
  const base='http://127.0.0.1:'+server.address().port;
  const gateway=createGateway({identityUrl:identity,socialUrl});gateway.listen(0,'127.0.0.1');await once(gateway,'listening');
  async function call(method,path,body,token){
@@ -31,7 +31,7 @@ test('separate admin auth, roles, audit and revocation',async()=>{
    throw new Error('Startup timeout');
   }
   await start('../trust/src/main.mjs',{PORT:'4202',HOST:'127.0.0.1',DATABASE_URL:process.env.TRUST_DATABASE_URL,IDENTITY_URL:identity,IDENTITY_TRUST_KEY:'a'.repeat(64),CALLER_KEY_SOCIAL:'8'.repeat(64),ADMIN_REPORTS_KEY:'9'.repeat(64)},trust+'/health');
-  await start('../social/src/main.mjs',{PORT:'4203',HOST:'127.0.0.1',DATABASE_URL:process.env.SOCIAL_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,IDENTITY_SOCIAL_KEY:'f'.repeat(64),TRUST_SOCIAL_KEY:'8'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true'},socialUrl+'/health');
+  await start('../social/src/main.mjs',{PORT:'4203',HOST:'127.0.0.1',DATABASE_URL:process.env.SOCIAL_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,IDENTITY_SOCIAL_KEY:'f'.repeat(64),TRUST_SOCIAL_KEY:'8'.repeat(64),ADMIN_MODERATION_KEY:'6'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true'},socialUrl+'/health');
   assert.equal((await call('GET','/me',null,'a'.repeat(64))).status,401);
   assert.equal((await fetch('http://127.0.0.1:'+gateway.address().port+'/admin/v1/me')).status,404);
   assert.equal((await call('POST','/auth/login',{username:'owner',password:'incorrect-password-123'})).status,401);
@@ -75,6 +75,20 @@ test('separate admin auth, roles, audit and revocation',async()=>{
   assert.equal((await call('POST',review,{decision:'dismissed',note:'Conflicting decision'},mt)).status,409);
   const auditReports=await call('GET','/reports?state=escalated',null,at);assert.equal(auditReports.status,200);assert.ok(auditReports.data.items.some(x=>x.id===report.id&&!('evidenceText' in x)));
   assert.equal((await api(publicBase,'GET','/v1/social/posts/'+post.data.id,null,reported.token,reported.id)).status,200);
+  const removal={operationId:randomUUID(),reportId:report.id,reason:'Synthetic removal decision'};
+  assert.equal((await call('POST','/removals',removal,mt)).status,403);
+  assert.equal((await call('POST','/removals',removal,at)).status,403);
+  const removed=await call('POST','/removals',removal,token);
+  assert.equal(removed.status,200);assert.equal(removed.data.state,'applied');
+  assert.equal((await call('POST','/removals',removal,token)).status,200);
+  assert.equal((await call('POST','/removals',{...removal,reason:'Changed removal decision'},token)).status,409);
+  assert.equal((await api(publicBase,'GET','/v1/social/posts/'+post.data.id,null,reported.token,reported.id)).status,404);
+  const historyRemoval=await call('GET','/removals',null,at);
+  assert.equal(historyRemoval.status,200);assert.equal(historyRemoval.data.items[0].reportId,report.id);
+  const preserved=await call('GET','/reports?state=escalated',null,token);
+  assert.equal(preserved.data.items.find(x=>x.id===report.id).evidenceText,'Synthetic reported text');
+  assert.equal((await api(publicBase,'POST','/internal/v1/content-removals',{},reported.token,reported.id)).status,404);
+  assert.equal((await api(socialUrl,'POST','/internal/v1/content-removals',{},reported.token,reported.id)).status,401);
   assert.equal((await call('PUT','/administrators/'+owner.id+'/disable',null,token)).status,400);
   assert.equal((await call('PUT','/administrators/'+mod.data.id+'/disable',null,token)).status,204);
   assert.equal((await call('GET','/me',null,mt)).status,401);

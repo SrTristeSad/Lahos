@@ -20,7 +20,7 @@ export function createTrust({pool,identityUrl,identityKey,callerKeys,adminKey}){
  app.get('/health',async(req,res)=>{await pool.query('SELECT 1');res.json({status:'ok',service:'trust'});});
  app.use('/internal/v1',(req,res,next)=>{
   // Administrative credential is scoped strictly to the report queue.
-  if(req.path==='/reports/admin'||/^\/reports\/admin\/[0-9a-f-]{36}\/decision$/i.test(req.path))return next();
+  if(req.path==='/reports/admin'||/^\/reports\/admin\/[0-9a-f-]{36}(?:\/decision)?$/i.test(req.path))return next();
   const caller=req.get('x-service-name');
   if(!['social','messenger','channels'].includes(caller)||!validKey(req.get('x-service-key'),callerKeys[caller])) return res.status(401).json({message:'Unauthorized service'});
   req.caller=caller;next();

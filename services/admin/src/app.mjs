@@ -1,4 +1,5 @@
 import express from 'express';
+import {installRemovals} from './removals.mjs';
 import {installReports} from './reports.mjs';
 import {installPenalties} from './penalties.mjs';
 import {randomUUID,randomBytes} from 'node:crypto';
@@ -8,7 +9,7 @@ function exact(body,keys){
  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==keys.length||keys.some(k=>!Object.hasOwn(body,k)))throw new ApiError(400,'Invalid body');
 }
 const id=v=>{if(typeof v!=='string'||!UUID.test(v))throw new ApiError(400,'Invalid identifier');return v.toLowerCase();};
-export async function createAdmin({pool,identityUrl,identityKey,trustUrl,reportKey}){
+export async function createAdmin({pool,identityUrl,identityKey,trustUrl,reportKey,moderation}){
  const dummy=await hashPassword(randomBytes(32).toString('hex'));
  const app=express();app.disable('x-powered-by');
  app.use((req,res,next)=>{res.set('Cache-Control','no-store');res.set('X-Content-Type-Options','nosniff');next();});
@@ -96,6 +97,7 @@ export async function createAdmin({pool,identityUrl,identityKey,trustUrl,reportK
  });
  installPenalties(app,{pool,actor,requireRole,identityUrl,identityKey});
  installReports(app,{pool,actor,requireRole,trustUrl,reportKey});
+ installRemovals(app,{pool,actor,requireRole,trustUrl,reportKey,moderation});
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{if(res.headersSent)return next(err);if(err instanceof ApiError)return res.status(err.status).json({message:err.message});if(err.code==='23505')return res.status(409).json({message:'Administrator already exists'});if(err.type==='entity.parse.failed')return res.status(400).json({message:'Invalid JSON'});if(err.type==='entity.too.large')return res.status(413).json({message:'Request too large'});res.status(503).json({message:'Admin unavailable'});});
  return app;

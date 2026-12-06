@@ -1,4 +1,5 @@
 import express from 'express';
+import {installRemovals} from './removals.mjs';
 import {randomUUID} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
@@ -16,7 +17,7 @@ const layout={
 const channelDto=c=>({id:c.id,name:c.name,kind:c.kind,createdAt:c.created_at});
 const entryDto=e=>({id:e.id,channelId:e.channel_id,kind:e.kind,section:e.section,title:e.title,text:e.body,state:e.state,hasMedia:!!e.asset_id,createdAt:e.created_at});
 const commentDto=c=>({id:c.id,profileId:c.profile_id,text:c.body,createdAt:c.created_at});
-export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,mediaUrl='http://127.0.0.1:4106',mediaKey,allowChannelMedia=false}){
+export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,mediaUrl='http://127.0.0.1:4106',mediaKey,allowChannelMedia=false,moderationKey}){
  const identity=upstream(identityUrl),trust=upstream(trustUrl),media=upstream(mediaUrl);
  if(allowChannelMedia&&!hex.test(mediaKey??''))throw new Error('Missing Media credential');
  if(!hex.test(identityKey??'')||!hex.test(trustKey??''))throw new Error('Missing credentials');
@@ -237,6 +238,7 @@ export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,a
   if(!rows[0]||await blocked(a,rows[0].profile_id))throw new ApiError(404,'Comment unavailable');
   await submitReport(a,req.body,'channel_comment',rows[0].id,en.id,rows[0].body);res.sendStatus(202);
  });
+ installRemovals(app,{pool,key:moderationKey,ApiError});
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{if(res.headersSent)return next(err);if(err instanceof ApiError)return res.status(err.status).json({message:err.message});if(err.type==='entity.too.large')return res.status(413).json({message:'Request too large'});if(err.type==='entity.parse.failed')return res.status(400).json({message:'Invalid JSON'});res.status(503).json({message:'Channels unavailable'});});
  return app;

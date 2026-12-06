@@ -34,6 +34,11 @@ export function installReports(app,{pool,actor,uuid,ApiError,validKey,adminKey})
   const {rows}=await pool.query('SELECT * FROM reports WHERE state=$1 AND ($2::uuid IS NULL OR (created_at,id)>(SELECT created_at,id FROM reports WHERE id=$2)) ORDER BY created_at,id LIMIT 50',[state,after]);
   res.json({items:rows.map(dto),nextCursor:rows.length===50?rows.at(-1).id:null});
  });
+ app.get(base+'/admin/:reportId',admin,async(req,res)=>{
+  const {rows}=await pool.query('SELECT * FROM reports WHERE id=$1',[id(req.params.reportId)]);
+  if(!rows[0])throw new ApiError(404,'Report unavailable');
+  const {evidenceText,...metadata}=dto(rows[0]);res.json(metadata);
+ });
  app.post(base+'/admin/:reportId/decision',admin,async(req,res)=>{
   exact(req.body,['reviewerId','decision','note']);
   const reviewer=id(req.body.reviewerId),reportId=id(req.params.reportId),{decision}=req.body,note=typeof req.body.note==='string'?req.body.note.trim():'';

@@ -1,4 +1,5 @@
 import express from 'express';
+import {installRemovals} from './removals.mjs';
 import {installDirect} from './direct.mjs';
 import {randomUUID} from 'node:crypto';
 import {Readable} from 'node:stream';
@@ -12,7 +13,7 @@ function field(body,key,max){
 }
 function url(v){const u=new URL(v);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid dependency URL');return u;}
 const dto=r=>({reviewState:r.review_state,mediaKind:r.media_kind??null,id:r.id,groupId:r.group_id,profileId:r.author_profile_id,text:r.body,parentId:r.parent_id,createdAt:r.created_at,...(r.likes!==undefined?{likes:r.likes,replies:r.replies,liked:r.liked}: {})});
-export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,events={},mediaUrl='http://127.0.0.1:4106',mediaKey,allowGroupMedia=false,notificationAccessKey}){
+export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,events={},mediaUrl='http://127.0.0.1:4106',mediaKey,allowGroupMedia=false,notificationAccessKey,moderationKey}){
  const identity=url(identityUrl),trust=url(trustUrl),media=url(mediaUrl);
  if(allowGroupMedia&&!hex.test(mediaKey??''))throw new Error('Missing Media credential');
  if(!hex.test(identityKey??'')||!hex.test(trustKey??''))throw new Error('Missing credentials');
@@ -67,7 +68,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   return true;
  };
  async function message(a,messageId){
-  const {rows}=await pool.query("SELECT * FROM messages WHERE id=$1 AND group_id=$2 AND review_state='approved'",[id(messageId),a.groupId]);
+  const {rows}=await pool.query("SELECT m.* FROM messages m WHERE m.id=$1 AND m.group_id=$2 AND m.review_state='approved' AND (m.parent_id IS NULL OR EXISTS(SELECT 1 FROM messages p WHERE p.id=m.parent_id AND p.group_id=m.group_id AND p.review_state='approved'))",[id(messageId),a.groupId]);
   if(!rows[0]||await blocked(a,rows[0].author_profile_id))throw new ApiError(404,'Message unavailable');return rows[0];
  }
  app.post('/v1/messenger/groups',async(req,res)=>{
@@ -192,12 +193,12 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
  });
  app.get('/v1/messenger/groups/:groupId/moderation/messages',async(req,res)=>{
   const a=await member(req);moderator(a);
-  const {rows}=await pool.query("SELECT * FROM messages WHERE group_id=$1 AND review_state='pending' ORDER BY created_at,id LIMIT 50",[a.groupId]);
+  const {rows}=await pool.query("SELECT * FROM messages WHERE group_id=$1 AND review_state='pending' AND (parent_id IS NULL OR EXISTS(SELECT 1 FROM messages p WHERE p.id=messages.parent_id AND p.review_state='approved')) ORDER BY created_at,id LIMIT 50",[a.groupId]);
   res.json({items:rows.map(dto)});
  });
  app.get('/v1/messenger/groups/:groupId/my-pending',async(req,res)=>{
   const a=await member(req);
-  const {rows}=await pool.query("SELECT * FROM messages WHERE group_id=$1 AND author_subject=$2 AND review_state IN ('pending','rejected') ORDER BY created_at DESC,id DESC LIMIT 50",[a.groupId,a.subject]);
+  const {rows}=await pool.query("SELECT * FROM messages WHERE group_id=$1 AND author_subject=$2 AND review_state IN ('pending','rejected') AND (parent_id IS NULL OR EXISTS(SELECT 1 FROM messages p WHERE p.id=messages.parent_id AND p.review_state='approved')) ORDER BY created_at DESC,id DESC LIMIT 50",[a.groupId,a.subject]);
   res.json({items:rows.map(dto)});
  });
  app.post('/v1/messenger/groups/:groupId/moderation/messages/:messageId',async(req,res)=>{
@@ -205,7 +206,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   const decision=field(req.body,'decision',10);
   if(!['approved','rejected'].includes(decision))throw new ApiError(400,'Invalid decision');
   const messageId=id(req.params.messageId);
-  const {rowCount}=await pool.query("UPDATE messages SET review_state=$1,reviewed_at=now(),reviewed_by=$2 WHERE group_id=$3 AND id=$4 AND review_state='pending'",[decision,a.profileId,a.groupId,messageId]);
+  const {rowCount}=await pool.query("UPDATE messages SET review_state=$1,reviewed_at=now(),reviewed_by=$2 WHERE group_id=$3 AND id=$4 AND review_state='pending' AND (parent_id IS NULL OR EXISTS(SELECT 1 FROM messages p WHERE p.id=messages.parent_id AND p.review_state='approved'))",[decision,a.profileId,a.groupId,messageId]);
   if(!rowCount)throw new ApiError(409,'Message unavailable or already reviewed');res.sendStatus(204);
   if(decision==='approved')events.publishGroup?.(a.groupId,messageId);
  });
@@ -260,7 +261,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   const body=req.body.text.trim();
   const existing=await pool.query('SELECT * FROM messages WHERE id=$1',[messageId]);
   function same(r){return r.group_id===a.groupId&&r.author_subject===a.subject&&r.author_profile_id===a.profileId&&r.asset_id===assetId&&r.media_kind===kind&&r.body===body;}
-  if(existing.rowCount){if(!same(existing.rows[0]))throw new ApiError(409,'Message ID unavailable');return res.status(200).json(dto(existing.rows[0]));}
+  if(existing.rowCount){if(existing.rows[0].review_state==='removed')throw new ApiError(404,'Message unavailable');if(!same(existing.rows[0]))throw new ApiError(409,'Message ID unavailable');return res.status(200).json(dto(existing.rows[0]));}
   let claim;
   try{claim=await fetch(new URL('/internal/v1/group-claims',media),{method:'POST',headers:{authorization:a.auth,'x-profile-id':a.profileId,'x-service-key':mediaKey,'content-type':'application/json'},body:JSON.stringify({assetId,entryId:messageId,kind}),redirect:'error',signal:AbortSignal.timeout(5000)});}catch{throw new ApiError(503,'Media unavailable');}
   if([400,401,403,404,409].includes(claim.status))throw new ApiError(claim.status,'Asset unavailable');
@@ -269,7 +270,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   const {rows}=await pool.query("INSERT INTO messages(id,group_id,author_profile_id,author_subject,body,asset_id,media_kind,review_state) SELECT $1,g.id,$3,$4,$5,$6,$7,CASE WHEN g.moderation_mode IN ('review','media_review') AND m.role='member' THEN 'pending' ELSE 'approved' END FROM groups g JOIN memberships m ON m.group_id=g.id AND m.subject=$4 AND m.profile_id=$3 WHERE g.id=$2 AND m.presentation_state IN ('approved','not_required') ON CONFLICT DO NOTHING RETURNING messages.*",[messageId,a.groupId,a.profileId,a.subject,body,assetId,kind]);
   if(!rows[0]){
    const prior=await pool.query('SELECT * FROM messages WHERE id=$1',[messageId]);
-   if(!prior.rowCount||!same(prior.rows[0]))throw new ApiError(409,'Message unavailable');return res.status(200).json(dto(prior.rows[0]));
+   if(prior.rows[0]?.review_state==='removed')throw new ApiError(404,'Message unavailable');if(!prior.rowCount||!same(prior.rows[0]))throw new ApiError(409,'Message unavailable');return res.status(200).json(dto(prior.rows[0]));
   }
   res.status(201).json(dto(rows[0]));
   if(rows[0].review_state==='approved')events.publishGroup?.(a.groupId,messageId,a.profileId);
@@ -313,6 +314,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   if(en.parent_id)await message(a,en.parent_id);
   await submitReport(a,req.body,'group_message',en.id,a.groupId,en.body);res.sendStatus(202);
  });
+ installRemovals(app,{pool,key:moderationKey,ApiError});
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{if(res.headersSent)return next(err);if(err instanceof ApiError)return res.status(err.status).json({message:err.message});if(err.type==='entity.too.large')return res.status(413).json({message:'Request too large'});if(err.type==='entity.parse.failed')return res.status(400).json({message:'Invalid JSON'});res.status(503).json({message:'Messenger unavailable'});});
  return app;

@@ -1,4 +1,5 @@
 import express from 'express';
+import {installRemovals} from './removals.mjs';
 import {randomUUID} from 'node:crypto';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hex=/^[0-9a-f]{64}$/;
@@ -12,7 +13,7 @@ function upstream(value){
  const u=new URL(value);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');return u;
 }
 const dto=r=>({id:r.id,profileId:r.author_profile_id,text:r.body,createdAt:r.created_at});
-export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false}){
+export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,moderationKey}){
  const identity=upstream(identityUrl),trust=upstream(trustUrl);
  if(!hex.test(identityKey??'')||!hex.test(trustKey??''))throw new Error('Missing service credentials');
  const app=express();app.disable('x-powered-by');
@@ -152,6 +153,7 @@ export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,all
   if(!rows[0]||await blocked(a,rows[0].author_profile_id))throw new ApiError(404,'Not found');
   await submitReport(a,req.body,'post_comment',rows[0].id,p.id,rows[0].body);res.sendStatus(202);
  });
+ installRemovals(app,{pool,key:moderationKey,ApiError});
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{
   if(res.headersSent)return next(err);

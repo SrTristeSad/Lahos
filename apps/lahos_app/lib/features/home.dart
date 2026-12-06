@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/session.dart';
 import 'feed.dart';
+import 'channels.dart';
 
 class HomeScreen extends StatefulWidget{
   final Session session;
@@ -14,7 +15,7 @@ class _HomeScreenState extends State<HomeScreen>{
     final s=widget.session;
     final views=[
       FeedScreen(key:ValueKey('feed-${s.selectedProfile}'),session:s),
-      RemoteList(key:ValueKey('channels-${s.selectedProfile}'),session:s,path:'/v1/channels',kind:'channels'),
+      ChannelsScreen(key:ValueKey('channels-${s.selectedProfile}'),session:s),
       const Center(child:Padding(padding:EdgeInsets.all(24),child:Text('Shorts ainda está indisponível. A distribuição de mídia depende da moderação e verificação de conteúdo.',textAlign:TextAlign.center))),
       ChatScreen(key:ValueKey('chat-${s.selectedProfile}'),session:s),
       ProfileScreen(session:s),
@@ -70,7 +71,6 @@ class _RemoteListState extends State<RemoteList>{
   }
   String text(dynamic v)=>v is String?v:'—';
   Widget card(Json p)=>switch(widget.kind){
-    'channels'=>Card(child:ListTile(leading:const Icon(Icons.video_library_outlined),title:Text(text(p['name'])),subtitle:Text({'traditional':'Timeline','video':'Vídeos','shorts':'Shorts'}[p['kind']]??'Canal'))),
     'groups'=>Card(child:ListTile(leading:const Icon(Icons.groups_outlined),title:Text(text(p['name'])),subtitle:Text('Participação: ${text(p['presentationState'])}'))),
     _=>Card(child:ListTile(leading:const Icon(Icons.chat_bubble_outline),title:Text('Perfil ${text(p['peerProfileId'])}'),subtitle:Text('Não lidas: ${p['unread']??'—'}'))),
   };

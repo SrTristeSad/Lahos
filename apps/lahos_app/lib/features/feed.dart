@@ -70,9 +70,11 @@ class _FeedScreenState extends State<FeedScreen>{
     finally{if(mounted)setState(()=>writing=false);}
   }
   @override Widget build(BuildContext context){
-    if(detailId!=null)return PostDetail(key:ValueKey(detailId),session:widget.session,id:detailId!,onClose:(){
-      setState(()=>detailId=null);load();
-    });
+    if(detailId!=null){
+      return PostDetail(key:ValueKey(detailId),session:widget.session,id:detailId!,onClose:(){
+        setState(()=>detailId=null);load();
+      });
+    }
     return RefreshIndicator(onRefresh:()=>load(),child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
       Row(children:[Expanded(child:Text('Feed',style:Theme.of(context).textTheme.headlineSmall)),IconButton(onPressed:loading||writing?null:()=>load(),tooltip:'Atualizar feed',icon:const Icon(Icons.refresh))]),
       Text('Interagindo como ${profileLabel(widget.session,widget.session.selectedProfile??'')}'),

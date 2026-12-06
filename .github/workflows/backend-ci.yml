@@ -42,6 +42,7 @@ jobs:
       - run: npm install
       - run: npm run build
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_initial.sql
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_login_limits.sql
       - run: node --test test/integration.mjs
   gateway-test:
     runs-on: ubuntu-latest

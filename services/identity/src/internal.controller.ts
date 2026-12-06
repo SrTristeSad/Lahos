@@ -1,0 +1,17 @@
+import { Body, Controller, Headers, Post, HttpCode, UnauthorizedException } from '@nestjs/common';
+import { IsUUID } from 'class-validator';
+import { timingSafeEqual } from 'node:crypto';
+import { IdentityService } from './identity.service';
+class ResolveInput { @IsUUID() profileId!:string; }
+@Controller('internal/v1')
+export class InternalController {
+ constructor(private readonly identity:IdentityService){}
+ @Post('resolve-profile') @HttpCode(200)
+ resolve(@Body() body:ResolveInput,@Headers('authorization') auth?:string,@Headers('x-service-name') name?:string,@Headers('x-service-key') key?:string){
+  if(!name || !['social','channels','messenger','trust','media','discovery','notifications'].includes(name)) throw new UnauthorizedException();
+  const expected=process.env['SERVICE_KEY_'+name.toUpperCase()];
+  const subjectKey=process.env.SUBJECT_KEY;
+  if(!expected || !subjectKey || !/^[a-f0-9]{64}$/.test(expected) || !/^[a-f0-9]{64}$/.test(subjectKey) || !key || !/^[a-f0-9]{64}$/.test(key) || !timingSafeEqual(Buffer.from(key),Buffer.from(expected))) throw new UnauthorizedException();
+  return this.identity.resolve(auth,body.profileId,name,subjectKey);
+ }
+}

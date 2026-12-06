@@ -1,6 +1,6 @@
-import { Injectable, OnModuleDestroy, UnauthorizedException, ConflictException, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, UnauthorizedException, ConflictException, NotFoundException, BadRequestException, HttpException } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
-import { randomUUID, randomBytes, createHash } from 'node:crypto';
+import { randomUUID, randomBytes, createHash, createHmac } from 'node:crypto';
 import * as argon2 from 'argon2';
 @Injectable()
 export class Database implements OnModuleDestroy {
@@ -20,6 +20,19 @@ const digest=(token:string)=>createHash('sha256').update(token).digest('hex');
 @Injectable()
 export class IdentityService {
  constructor(private readonly db:Database){}
+ private readonly dummyHash=argon2.hash(randomBytes(32),{type:argon2.argon2id});
+ private async reserveLogin(email:string){
+  const {rows}=await this.db.pool.query(`INSERT INTO login_limits(email_key,window_start,attempts) VALUES($1,now(),1)
+  ON CONFLICT(email_key) DO UPDATE SET attempts=CASE WHEN login_limits.window_start<=now()-interval '15 minutes' THEN 1 ELSE LEAST(login_limits.attempts+1,6) END,
+  window_start=CASE WHEN login_limits.window_start<=now()-interval '15 minutes' THEN now() ELSE login_limits.window_start END RETURNING attempts`,[digest(email)]);
+  if(rows[0].attempts>5) throw new HttpException('Too many login attempts',429);
+ }
+ async resolve(auth:string|undefined,profileId:string,scope:string,serviceKey:string){
+  const account=await this.account(auth);
+  const {rows}=await this.db.pool.query('SELECT p.id,a.age_verified_at FROM profiles p JOIN accounts a ON a.id=p.account_id WHERE p.id=$1 AND p.account_id=$2 AND p.deleted_at IS NULL',[profileId,account]);
+  if(!rows[0]) throw new NotFoundException();
+  return {profileId,ageVerified:!!rows[0].age_verified_at,subject:createHmac('sha256',serviceKey).update(scope+':'+account).digest('hex')};
+ }
  async health(){await this.db.pool.query('SELECT 1');return {status:'ok',service:'identity'};}
  private token(auth?:string){
   const match=auth?.match(/^Bearer ([a-f0-9]{64})$/);
@@ -45,9 +58,12 @@ export class IdentityService {
   return {profileId:profile,ageVerified:false};
  }
  async login(email:string,password:string){
-  const {rows}=await this.db.pool.query('SELECT id,password_hash,age_verified_at FROM accounts WHERE email=$1',[email.trim().toLowerCase()]);
+  const normalized=email.trim().toLowerCase();
+  await this.reserveLogin(normalized);
+  const {rows}=await this.db.pool.query('SELECT id,password_hash,age_verified_at FROM accounts WHERE email=$1',[normalized]);
   const user=rows[0];
-  if(!user || !(await argon2.verify(user.password_hash,password))) throw new UnauthorizedException('Invalid credentials');
+  const valid=await argon2.verify(user?.password_hash ?? await this.dummyHash,password);
+  if(!user || !valid) throw new UnauthorizedException('Invalid credentials');
   const token=randomBytes(32).toString('hex');
   await this.db.pool.query("INSERT INTO sessions VALUES($1,$2,now()+interval '24 hours')",[digest(token),user.id]);
   return {accessToken:token,expiresIn:86400,ageVerified:!!user.age_verified_at};

@@ -2,9 +2,10 @@ import 'reflect-metadata';
 import 'dotenv/config';
 import { Module, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { InternalController } from './internal.controller';
 import { IdentityController } from './identity.controller';
 import { IdentityService, Database } from './identity.service';
-@Module({controllers:[IdentityController],providers:[IdentityService,Database]})
+@Module({controllers:[IdentityController,InternalController],providers:[IdentityService,Database]})
 class AppModule {}
 async function main() {
  const app = await NestFactory.create(AppModule);

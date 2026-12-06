@@ -2,6 +2,8 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+import json
+import lahos_backup as b
 
 path=Path(__file__).with_name("lahosctl.py")
 spec=importlib.util.spec_from_file_location("lahosctl",path)
@@ -43,5 +45,37 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ctl.Failure):ctl.read_env(p)
             p.write_text("KEY=some value\n")
             with self.assertRaises(ctl.Failure):ctl.read_env(p)
+
+class BackupTests(unittest.TestCase):
+    def test_integrity_and_release(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for name in ("config","databases","media"):(root/name).mkdir()
+            (root/"config/identity.env").write_text("SYNTHETIC=1")
+            (root/"databases/identity.dump").write_bytes(b"synthetic dump")
+            (root/"media/test.jpg").write_bytes(b"synthetic media")
+            manifest={"format":1,"release":"a"*40,"createdAt":"20261206T000000Z","postgresMajor":16,"files":b.inventory(root)}
+            (root/"manifest.json").write_text(json.dumps(manifest))
+            self.assertEqual(b.verify(root,["identity"],["identity"],"a"*40),manifest)
+            with self.assertRaises(b.BackupError):b.verify(root,["identity"],["identity"],"b"*40)
+            (root/"media/test.jpg").write_bytes(b"tampered")
+            with self.assertRaises(b.BackupError):b.verify(root,["identity"],["identity"])
+    def test_links_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/"link").symlink_to("/etc/passwd")
+            with self.assertRaises(b.BackupError):b.inventory(root)
+    def test_copy_media(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);source=root/"source";source.mkdir()
+            (source/"one").write_bytes(b"synthetic")
+            b.copy_media(source,root/"copy")
+            self.assertEqual(b.inventory(source),b.inventory(root/"copy"))
+    def test_restore_command_is_non_destructive(self):
+        args=b.restore_args("identity",Path("/tmp/synthetic.dump"))
+        self.assertIn("--single-transaction",args)
+        self.assertIn("--exit-on-error",args)
+        self.assertNotIn("--clean",args)
+        self.assertNotIn("--create",args)
 
 if __name__=="__main__":unittest.main()

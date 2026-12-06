@@ -17,10 +17,15 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+import json
+import lahos_backup as backup_tools
 
 ROOT = Path("/opt/lahos")
 CONFIG = Path("/etc/lahos")
 UNITS = Path("/etc/systemd/system")
+BACKUPS = Path("/var/backups/lahos")
+MEDIA = Path("/var/lib/lahos-media")
+RESTORE_MARKER = Path("/etc/lahos/.restore-in-progress")
 SERVICES = ("identity", "trust", "social", "messenger", "channels", "media",
             "discovery", "notifications", "admin", "gateway")
 DATABASES = tuple(s for s in SERVICES if s not in ("discovery", "gateway"))
@@ -235,7 +240,9 @@ def install(source):
         ensure_user(service_user(s))
     build=ensure_user("lahos_build")
     # Install only tracked files from the chosen trusted commit, never local .env.
-    data=run(["git","-c","safe.directory="+str(source),"-C",source,"archive","--format=tar","HEAD","services","infrastructure","scripts","docs","README.md"],capture_output=True).stdout
+    commit=run(["git","-c","safe.directory="+str(source),"-C",source,"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+    if not backup_tools.COMMIT.fullmatch(commit):raise Failure("Commit invalido.")
+    data=run(["git","-c","safe.directory="+str(source),"-C",source,"archive","--format=tar",commit,"services","infrastructure","scripts","docs","README.md"],capture_output=True).stdout
     with tempfile.TemporaryDirectory(prefix=".lahos-install-",dir=ROOT.parent) as d:
         stage=Path(d)/"release"
         stage.mkdir()
@@ -262,6 +269,8 @@ def install(source):
             os.chown(path,0,0,follow_symlinks=False)
             if not path.is_symlink():
                 path.chmod((stat.S_IMODE(path.stat().st_mode)&~0o022)| (0o755 if path.is_dir() else 0o444))
+        (stage/".release-commit").write_text(commit+"\n")
+        (stage/".release-commit").chmod(0o444)
         stage.rename(ROOT)
     print("Codigo instalado em /opt/lahos. Execute configure, databases, migrate e units.")
 
@@ -287,6 +296,8 @@ def unit_names(order=START_ORDER):
     return ["lahos-"+s+".service" for s in order]
 
 def lifecycle(command):
+    if command in ("start","enable") and RESTORE_MARKER.exists():
+        raise Failure("Restauracao incompleta; nao inicie nem habilite os servicos.")
     if command=="start":
         load_config()
         for unit in unit_names():run(["systemctl","start",unit])
@@ -326,6 +337,163 @@ def exclusive():
         except BlockingIOError as exc:raise Failure("Outra operacao lahosctl esta em andamento.") from exc
         yield
 
+
+def release_commit():
+    path=ROOT/".release-commit"
+    if path.is_symlink() or not path.is_file():
+        raise Failure("Instalacao sem identificador de release; backup gerenciado indisponivel.")
+    value=path.read_text().strip()
+    if not backup_tools.COMMIT.fullmatch(value):
+        raise Failure("Identificador de release invalido.")
+    return value
+
+def private_backup_root():
+    BACKUPS.mkdir(mode=0o700,exist_ok=True)
+    if BACKUPS.is_symlink() or not BACKUPS.is_dir() or BACKUPS.stat().st_uid!=0 or BACKUPS.stat().st_mode & 0o077:
+        raise Failure("Diretorio de backups deve pertencer a root, modo 0700.")
+
+def private_backup(name):
+    if not backup_tools.NAME.fullmatch(name):
+        raise Failure("Nome de backup invalido.")
+    private_backup_root()
+    path=BACKUPS/name
+    if path.is_symlink() or not path.is_dir() or path.stat().st_uid!=0 or path.stat().st_mode & 0o077:
+        raise Failure("Backup ausente ou inseguro.")
+    # Root-only parent plus strict file ownership; reject unexpected links.
+    for directory,dirs,files in os.walk(path,followlinks=False):
+        for filename in dirs+files:
+            child=Path(directory)/filename
+            info=child.lstat()
+            if info.st_uid!=0 or info.st_mode & 0o077 or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) or (stat.S_ISREG(info.st_mode) and info.st_nlink!=1):
+                raise Failure("Permissoes ou arquivo inseguro no backup.")
+    return path
+
+def require_offline():
+    for unit in unit_names():
+        state=subprocess.run(["systemctl","show","-p","ActiveState","--value",unit],capture_output=True,text=True,check=True).stdout.strip()
+        if state not in ("inactive","failed"):
+            raise Failure("Pare todos os servicos Lahos antes de continuar: "+unit)
+    active=pg_admin("SELECT count(*) FROM pg_stat_activity WHERE datname IN ("+",".join("'lahos_"+s+"'" for s in DATABASES)+") AND pid<>pg_backend_pid();")
+    if active!="0":raise Failure("Ha conexoes nos bancos Lahos; encerre clientes e workers manuais.")
+
+def postgres_major():
+    value=pg_admin("SHOW server_version_num;")
+    return int(value)//10000
+
+def schema_empty(s,env):
+    return db_query(s,env,"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%' AND c.relkind IN ('r','p','v','m','S','f');")=="0"
+
+def check_release_schema(envs):
+    for s in DATABASES:
+        files=sorted((ROOT/"services"/s/"migrations").glob("*.sql"))
+        expected=[p.name+" "+backup_tools.sha256(p) for p in files]
+        actual=db_query(s,envs[s],"SELECT filename||' '||sha256 FROM lahos_schema_migrations ORDER BY filename;").splitlines()
+        if actual!=expected:raise Failure("Esquema nao corresponde ao release: "+s)
+
+def backup_all():
+    if RESTORE_MARKER.exists():raise Failure("Restauracao incompleta.")
+    private_backup_root()
+    envs=load_config()
+    if envs["media"].get("MEDIA_ROOT")!=str(MEDIA):raise Failure("MEDIA_ROOT fora do perfil gerenciado.")
+    release=release_commit()
+    require_offline()
+    check_release_schema(envs)
+    major=postgres_major()
+    now=backup_tools.timestamp()
+    name="lahos-"+now+"-"+secrets.token_hex(4)
+    final=BACKUPS/name
+    with tempfile.TemporaryDirectory(prefix=".partial-",dir=BACKUPS) as d:
+        stage=Path(d)/"snapshot"
+        stage.mkdir(mode=0o700)
+        (stage/"config").mkdir(mode=0o700)
+        (stage/"databases").mkdir(mode=0o700)
+        for service in SERVICES:
+            dest=stage/"config"/(service+".env")
+            shutil.copyfile(CONFIG/(service+".env"),dest)
+            dest.chmod(0o600)
+        for service in DATABASES:
+            dump=stage/"databases"/(service+".dump")
+            run(backup_tools.dump_args(service,dump),env=backup_tools.pg_env(db_password(service,envs[service])),capture_output=True)
+            dump.chmod(0o600)
+            run(["pg_restore","--list",dump],capture_output=True)
+            print("Backup concluido: "+service)
+        backup_tools.copy_media(MEDIA,stage/"media")
+        manifest={"format":backup_tools.FORMAT,"release":release,"createdAt":now,"postgresMajor":major,"files":backup_tools.inventory(stage)}
+        (stage/"manifest.json").write_text(json.dumps(manifest,sort_keys=True,indent=2)+"\n")
+        (stage/"manifest.json").chmod(0o600)
+        backup_tools.verify(stage,SERVICES,DATABASES,release)
+        if final.exists():raise Failure("Nome de backup ja existe.")
+        stage.rename(final)
+    print("Backup criado: "+str(final))
+    print("Os servicos permanecem parados. Arquivos NAO criptografados.")
+
+def verify_backup(name):
+    path=private_backup(name)
+    manifest=backup_tools.verify(path,SERVICES,DATABASES)
+    for s in DATABASES:
+        run(["pg_restore","--list",path/"databases"/(s+".dump")],capture_output=True)
+    print("Integridade verificada. Release: "+manifest["release"])
+    print("PostgreSQL major: "+str(manifest["postgresMajor"]))
+    print("Verificacao nao substitui um teste de restauracao.")
+
+def restore_config_from(path):
+    if CONFIG.exists():
+        load_config()
+        for s in SERVICES:
+            if (CONFIG/(s+".env")).read_bytes()!=(path/"config"/(s+".env")).read_bytes():
+                raise Failure("Configuracao existente divergente; nao sera sobrescrita.")
+        return
+    with tempfile.TemporaryDirectory(prefix=".lahos-restore-config-",dir=CONFIG.parent) as d:
+        stage=Path(d)/"config"
+        stage.mkdir(mode=0o700)
+        for s in SERVICES:
+            target=stage/(s+".env")
+            shutil.copyfile(path/"config"/(s+".env"),target)
+            target.chmod(0o600)
+        stage.rename(CONFIG)
+
+def restore_all(name,confirm):
+    if confirm!=name:raise Failure("Confirme explicitamente o nome do backup com --confirm.")
+    path=private_backup(name)
+    manifest=backup_tools.verify(path,SERVICES,DATABASES,release_commit())
+    if postgres_major()!=manifest["postgresMajor"]:raise Failure("Versao major do PostgreSQL divergente.")
+    require_offline()
+    if RESTORE_MARKER.exists():raise Failure("Restauracao anterior incompleta; inspecione o destino manualmente.")
+    if MEDIA.is_symlink() or (MEDIA.exists() and (not MEDIA.is_dir() or any(MEDIA.iterdir()))):
+        raise Failure("Destino de midia nao esta vazio.")
+    # Refuse preexisting databases with objects, before copying config.
+    for s in DATABASES:
+        owner=pg_admin("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='lahos_"+s+"';")
+        if owner:
+            if owner!="lahos_"+s:raise Failure("Banco com proprietario divergente: "+s)
+            if not CONFIG.exists():raise Failure("Banco existente sem configuracao local: "+s)
+            env=load_config()[s]
+            if not schema_empty(s,env):raise Failure("Banco de destino nao esta vazio: "+s)
+        run(["pg_restore","--list",path/"databases"/(s+".dump")],capture_output=True)
+    restore_config_from(path)
+    envs=load_config()
+    if envs["media"].get("MEDIA_ROOT")!=str(MEDIA):raise Failure("MEDIA_ROOT fora do perfil gerenciado.")
+    # Persistent marker survives restart; no automatic destructive rollback.
+    with RESTORE_MARKER.open("x") as file:file.write(name+"\n")
+    RESTORE_MARKER.chmod(0o600)
+    databases()
+    require_offline()
+    if not all(schema_empty(s,envs[s]) for s in DATABASES):raise Failure("Banco de destino nao esta vazio.")
+    for s in DATABASES:
+        run(backup_tools.restore_args(s,path/"databases"/(s+".dump")),env=backup_tools.pg_env(db_password(s,envs[s])),capture_output=True)
+        print("Restaurado: "+s)
+    check_release_schema(envs)
+    media_user=ensure_user(service_user("media"))
+    with tempfile.TemporaryDirectory(prefix=".lahos-media-restore-",dir=MEDIA.parent) as d:
+        stage=Path(d)/"media"
+        backup_tools.copy_media(path/"media",stage)
+        for file in [stage,*stage.rglob("*")]:
+            os.chown(file,media_user.pw_uid,media_user.pw_gid,follow_symlinks=False)
+        if MEDIA.exists():MEDIA.rmdir()
+        stage.rename(MEDIA)
+    RESTORE_MARKER.unlink()
+    print("Restauracao concluida. Instale as unidades, inicie e valide manualmente.")
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="command",required=True)
@@ -334,6 +502,9 @@ def main():
     for cmd in ("configure","databases","migrate","units","start","stop","enable","disable","status"):
         sub.add_parser(cmd)
     logs=sub.add_parser("logs");logs.add_argument("service",choices=START_ORDER)
+    sub.add_parser("backup")
+    verify=sub.add_parser("verify-backup");verify.add_argument("name")
+    restore=sub.add_parser("restore");restore.add_argument("name");restore.add_argument("--confirm",required=True)
     args=parser.parse_args()
     require_root()
     if args.command=="status":return status()
@@ -342,13 +513,16 @@ def main():
     with exclusive():
         if args.command=="install":install(args.source.resolve())
         elif args.command in ("start","stop","enable","disable"):lifecycle(args.command)
+        elif args.command=="backup":backup_all()
+        elif args.command=="verify-backup":verify_backup(args.name)
+        elif args.command=="restore":restore_all(args.name,args.confirm)
         else:{"configure":configure,"databases":databases,"migrate":migrate,"units":units}[args.command]()
     return 0
 
 if __name__=="__main__":
     os.umask(0o077)
     try:sys.exit(main())
-    except (Failure,subprocess.CalledProcessError,OSError) as exc:
+    except (Failure,backup_tools.BackupError,subprocess.CalledProcessError,OSError) as exc:
         # A failed postgres admin command can include password SQL in stderr;
         # never print captured subprocess output.
         print("Erro:",str(exc),file=sys.stderr)

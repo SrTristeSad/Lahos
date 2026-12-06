@@ -22,4 +22,36 @@ PostgreSQL: um banco e papel de login não-superusuário por serviço persistent
 
 Migrações: somente com serviços parados; histórico por banco com SHA-256 dos arquivos; migração e registro na mesma transação. Não altera migrações aplicadas nem adota bancos antigos sem histórico automaticamente. Falha parcial entre bancos pode exigir intervenção; não há rollback distribuído. Não apague bancos para contornar erros. Use backup antes de qualquer mudança.
 
-Esta versão é instalação inicial, não atualização in-place: recusa /opt/lahos existente. Backup abrangente, restauração testada, atualização de versão, rollback, monitoramento contínuo, isolamento avançado e migração entre máquinas são próximas etapas. Não use dados reais. Testes CI validam geração de configuração e formato de migrações, mas não executam instalação root/systemd em uma máquina Ubuntu real.
+Esta versão é instalação inicial, não atualização in-place: recusa /opt/lahos existente. Backup e restauração offline são descritos abaixo. Atualização de versão, rollback, monitoramento contínuo e isolamento avançado permanecem pendentes. Não use dados reais. Testes CI validam geração de configuração e formato de migrações, mas não executam instalação root/systemd em uma máquina Ubuntu real.
+
+
+## Backup e restauração offline
+
+Requer pg_dump e pg_restore compatíveis com o PostgreSQL local. Instalações criadas pelo instalador atualizado registram o commit em /opt/lahos/.release-commit. Instalações anteriores sem esse arquivo não são aceitas automaticamente; não invente um identificador de versão. Somente os arquivos rastreados do release são instalados, mas as dependências npm ainda não são totalmente reproduzíveis.
+
+Pare todos os serviços e qualquer worker/cliente manual. Garanta que nenhum serviço seja iniciado externamente durante o backup ou a restauração. Não há bloqueio distribuído contra processos externos. PostgreSQL permanece ligado.
+
+```bash
+sudo python3 /opt/lahos/scripts/lahosctl.py stop
+sudo python3 /opt/lahos/scripts/lahosctl.py backup
+# Use o nome exato exibido pelo comando:
+sudo python3 /opt/lahos/scripts/lahosctl.py verify-backup NOME_DO_BACKUP
+sudo python3 /opt/lahos/scripts/lahosctl.py start
+```
+
+O snapshot fica em /var/backups/lahos/NOME_DO_BACKUP, diretório root 0700 com arquivos 0600. Inclui oito dumps custom PostgreSQL, dez arquivos de ambiente, mídia e manifesto de versão, major PostgreSQL e SHA-256. Publica o diretório final somente após verificar todos os arquivos e listar os dumps. Falha deixa os serviços parados. Não inclui dependências, código, logs, configurações do SO, TLS, firewall, backups externos ou dados fora dos diretórios gerenciados.
+
+**O backup NÃO é criptografado e contém senhas, chaves e dados privados.** Use armazenamento e transporte criptografados, cópia offline protegida e controle de acesso. SHA-256 detecta corrupção acidental, não autentica um backup contra um atacante que também altera o manifesto. Nunca restaure dumps de origem não confiável: pg_restore pode executar SQL. Não envie backups ao GitHub. Não há retenção, compactação de mídia, assinatura, backup incremental, agendamento nem recuperação automática de falhas.
+
+Em outra máquina: instale as dependências e o exato commit do backup usando install, mas não execute configure/migrate/start/enable. Crie /var/backups/lahos com root 0700 e transfira o diretório do snapshot com ferramenta segura, preservando root 0700/0600. Inicialize o PostgreSQL local com o mesmo major. Execute verify-backup, depois:
+
+```bash
+sudo python3 /opt/lahos/scripts/lahosctl.py restore NOME_DO_BACKUP --confirm NOME_DO_BACKUP
+sudo python3 /opt/lahos/scripts/lahosctl.py units
+sudo python3 /opt/lahos/scripts/lahosctl.py start
+sudo python3 /opt/lahos/scripts/lahosctl.py status
+```
+
+A restauração copia as configurações originais (incluindo SUBJECT_KEY, essencial para manter a associação pseudônima), cria os papéis e bancos com os mesmos segredos, restaura cada dump em transação independente, verifica os hashes das migrações e copia mídia com o usuário local correto. Não aceita bancos com objetos, configurações divergentes ou mídia preexistente. Não usa --clean, DROP DATABASE ou reset de senhas. A restauração não é atômica entre bancos: se falhar, um marcador /etc/lahos/.restore-in-progress impede start/enable pelo LahosCTL. Não remova o marcador sem inspeção e recuperação manual em destino dedicado. Não use systemctl diretamente para contornar o marcador. Nunca restaure sobre o servidor original. Valide login, perfis, bloqueios, arquivos e administração antes de desligar a máquina antiga; não execute simultaneamente duas cópias de produção com as mesmas credenciais. Sessões não expiradas podem permanecer válidas, pois são restauradas do banco. Rotação de credenciais e revogação global de sessões pós-migração ainda não automatizadas.
+
+Testes unitários verificam manifesto, adulteração, links e comandos seguros; o fluxo completo em uma máquina real com systemd ainda precisa ser ensaiado.

@@ -44,6 +44,30 @@ export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,all
   if(typeof r?.restricted!=='boolean')throw new ApiError(503,'Invalid restriction response');
   return r.restricted;
  }
+ // Exact IDs only, bounded batch; no search by account or profile slot.
+ async function cards(a,ids){
+  const response=await call(identity,'/internal/v1/profile-cards',identityKey,a.auth,{profileIds:ids});
+  if(!Array.isArray(response?.items)||response.items.length>ids.length)throw new ApiError(503,'Invalid profiles');
+  const allowed=new Set(ids),seen=new Set(),result=[];
+  for(const p of response.items){
+   if(!allowed.has(p?.profileId)||seen.has(p.profileId)||typeof p.displayName!=='string'||p.displayName.length>160||(p.bio!==null&&(typeof p.bio!=='string'||p.bio.length>1000)))throw new ApiError(503,'Invalid profiles');
+   seen.add(p.profileId);
+   if(!await blocked(a,p.profileId))result.push({profileId:p.profileId,displayName:p.displayName,bio:p.bio});
+  }
+  return result;
+ }
+ app.post('/v1/social/profile-cards',async(req,res)=>{
+  const a=await actor(req);
+  if(!req.body||Object.keys(req.body).length!==1||!Array.isArray(req.body.profileIds)||req.body.profileIds.length<1||req.body.profileIds.length>20)throw new ApiError(400,'Invalid profiles');
+  const ids=req.body.profileIds.map(id);
+  if(new Set(ids).size!==ids.length)throw new ApiError(400,'Duplicate profiles');
+  res.json({items:await cards(a,ids)});
+ });
+ app.get('/v1/social/profiles/:id',async(req,res)=>{
+  const a=await actor(req),target=id(req.params.id);
+  const found=await cards(a,[target]);if(!found.length)throw new ApiError(404,'Not found');
+  res.json(found[0]);
+ });
  async function postFor(a,postId){
   const {rows}=await pool.query('SELECT * FROM posts WHERE id=$1 AND deleted_at IS NULL',[id(postId)]);
   const p=rows[0];if(!p||await blocked(a,p.author_profile_id))throw new ApiError(404,'Not found');return p;
@@ -139,9 +163,8 @@ export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,all
 
  app.post('/v1/social/profiles/:id/report',async(req,res)=>{
   const a=await actor(req),target=id(req.params.id);
-  await call(identity,'/internal/v1/public-target',identityKey,a.auth,{profileId:target});
-  if(await blocked(a,target))throw new ApiError(404,'Not found');
-  await submitReport(a,req.body,'profile',target,null,'');res.sendStatus(202);
+  const found=await cards(a,[target]);if(!found.length)throw new ApiError(404,'Not found');
+  await submitReport(a,req.body,'profile',target,null,found[0].displayName+'\n'+(found[0].bio??''));res.sendStatus(202);
  });
  app.post('/v1/social/posts/:id/report',async(req,res)=>{
   const a=await actor(req),p=await postFor(a,req.params.id);

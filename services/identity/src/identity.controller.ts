@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Post, Delete, Param, Headers, Put, ParseUUIDPipe, HttpCode, BadRequestException } from '@nestjs/common';
-import { IsEmail, IsString, Length, IsUUID } from 'class-validator';
+import { IsEmail, IsString, Length, IsUUID, IsBoolean } from 'class-validator';
 import { IdentityService } from './identity.service';
 class Credentials {
  @IsEmail() @Length(3,254) email!: string;
@@ -10,6 +10,11 @@ class Registration extends Credentials {
 }
 class ProfileInput {
  @IsString() @Length(1,80) displayName!: string;
+}
+class ProfileUpdate {
+ @IsString() @Length(1,80) displayName!:string;
+ @IsString() @Length(0,500) bio!:string;
+ @IsBoolean() bioVisible!:boolean;
 }
 class PreferenceInput { @IsUUID() profileId!: string; }
 @Controller('v1')
@@ -27,6 +32,8 @@ export class IdentityController {
  }
  @Get('profiles') profiles(@Headers('authorization') auth?:string){return this.service.profiles(auth);}
  @Post('profiles') create(@Body() body:ProfileInput,@Headers('authorization') auth?:string){return this.service.createProfile(auth,body.displayName);}
+ @Put('profiles/:id') @HttpCode(204)
+ update(@Param('id',ParseUUIDPipe) id:string,@Body() body:ProfileUpdate,@Headers('authorization') auth?:string){return this.service.updateProfile(auth,id,body);}
  @Delete('profiles/:id') @HttpCode(204) remove(@Param('id',ParseUUIDPipe) id:string,@Headers('authorization') auth?:string){return this.service.removeProfile(auth,id);}
  @Put('preferences/interaction-profile') preference(@Body() body:PreferenceInput,@Headers('authorization') auth?:string){return this.service.preference(auth,body.profileId);}
 }

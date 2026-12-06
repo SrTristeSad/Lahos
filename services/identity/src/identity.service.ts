@@ -239,8 +239,22 @@ export class IdentityService {
  async logout(auth?:string){await this.db.pool.query('DELETE FROM sessions WHERE token_hash=$1',[this.token(auth)]);}
  async profiles(auth?:string){
   const account=await this.account(auth);
-  const {rows}=await this.db.pool.query('SELECT p.id,p.slot,p.display_name,p.bio,(p.id=pr.interaction_profile_id) AS interaction_default FROM profiles p JOIN preferences pr ON pr.account_id=p.account_id WHERE p.account_id=$1 AND p.deleted_at IS NULL ORDER BY p.slot',[account]);
+  const {rows}=await this.db.pool.query('SELECT p.id,p.slot,p.display_name,p.bio,p.bio_visible,(p.id=pr.interaction_profile_id) AS interaction_default FROM profiles p JOIN preferences pr ON pr.account_id=p.account_id WHERE p.account_id=$1 AND p.deleted_at IS NULL ORDER BY p.slot',[account]);
   return rows;
+ }
+ async profileCards(ids:string[]){
+  const {rows}=await this.db.pool.query('SELECT p.id,p.display_name,CASE WHEN p.bio_visible THEN p.bio ELSE NULL END AS bio FROM profiles p JOIN accounts a ON a.id=p.account_id WHERE p.id=ANY($1::uuid[]) AND p.deleted_at IS NULL AND a.suspended_at IS NULL AND a.age_verified_at IS NOT NULL',[ids]);
+  return {items:rows.map(p=>({profileId:p.id,displayName:p.display_name,bio:p.bio}))};
+ }
+ async updateProfile(auth:string|undefined,id:string,input:{displayName:string;bio:string;bioVisible:boolean}){
+  const account=await this.account(auth),name=input.displayName.trim(),bio=input.bio.trim();
+  if(!name||name.length>80||bio.length>500)throw new BadRequestException('Invalid profile');
+  await this.db.tx(async c=>{
+   if(!(await c.query('SELECT id FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account])).rowCount)throw new UnauthorizedException();
+   if(!(await c.query('SELECT 1 FROM sessions WHERE token_hash=$1 AND account_id=$2 AND expires_at>now()',[this.token(auth),account])).rowCount)throw new UnauthorizedException();
+   const result=await c.query('UPDATE profiles SET display_name=$1,bio=$2,bio_visible=$3 WHERE id=$4 AND account_id=$5 AND deleted_at IS NULL',[name,bio,input.bioVisible,id,account]);
+   if(!result.rowCount)throw new NotFoundException();
+  });
  }
  async createProfile(auth:string|undefined,name:string){
   const account=await this.account(auth);
@@ -263,7 +277,7 @@ export class IdentityService {
    if(!rows[0]) throw new NotFoundException();
    if(rows[0].slot===0) throw new BadRequestException('Public profile cannot be deleted separately');
    await c.query('UPDATE preferences SET interaction_profile_id=(SELECT id FROM profiles WHERE account_id=$1 AND slot=0 AND deleted_at IS NULL) WHERE account_id=$1 AND interaction_profile_id=$2',[account,id]);
-   await c.query("UPDATE profiles SET deleted_at=now(),display_name='',bio='' WHERE id=$1",[id]);
+   await c.query("UPDATE profiles SET deleted_at=now(),display_name='',bio='',bio_visible=false WHERE id=$1",[id]);
   });
  }
  async preference(auth:string|undefined,id:string){

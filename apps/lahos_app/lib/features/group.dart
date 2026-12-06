@@ -6,6 +6,7 @@ import 'feed.dart' show field,profileLabel,dateLabel,confirm;
 import 'channels.dart' show reportReason;
 import 'feed_api.dart';
 import 'messenger_api.dart';
+import 'profiles_api.dart';
 
 const participation={'pending':'Aguardando aprovação','rejected':'Apresentação rejeitada','approved':'Aprovada','not_required':'Livre'};
 const roles={'owner':'Proprietário','admin':'Administrador','member':'Membro'};
@@ -67,7 +68,7 @@ class _GroupPageState extends State<GroupPage>{
       }
       final rows=asList(page['items']);
       // The standard edition never renders media messages or their captions.
-      final filtered=rows.where((r)=>r['mediaKind']==null).toList();
+      final filtered=await namedRows(widget.session,rows.where((r)=>r['mediaKind']==null).toList());
       if(!mounted){return;}
       setState((){
         settings=current;view=selected;
@@ -146,7 +147,7 @@ class _GroupPageState extends State<GroupPage>{
     final presentation=view=='moderation/presentations'||view=='presentations';
     final pending=view=='moderation/messages'||view=='moderation/presentations';
     return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Text(profileLabel(widget.session,field(m,'profileId')),style:const TextStyle(fontWeight:FontWeight.bold)),
+      Text(resolvedName(m,profileLabel(widget.session,field(m,'profileId'))),style:const TextStyle(fontWeight:FontWeight.bold)),
       Text(field(m,'text')),
       if(field(m,'createdAt').isNotEmpty)Text(dateLabel(field(m,'createdAt')),style:Theme.of(context).textTheme.bodySmall),
       if(view=='my-pending')Text(m['reviewState']=='pending'?'Aguardando aprovação':'Rejeitada'),

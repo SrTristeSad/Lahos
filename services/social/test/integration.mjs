@@ -76,3 +76,28 @@ test('social production age gate follows trusted verification and revocation',as
  assert.equal((await decision('revoked')).status,200);
  assert.equal((await call(strict,'GET','/v1/social/feed',null,a.token,a.id)).status,401);
 });
+
+test('profile cards expose no account relationships and respect bio visibility, blocks and deletion',async()=>{
+ const a=await account(),b=await account();
+ async function approve(user){
+  const req=await call(identity,'POST','/v1/age-verification/request',{},user.token);assert.equal(req.status,200);
+  const r=await fetch(identity+'/internal/v1/age-verification/decision',{method:'POST',headers:{'content-type':'application/json','x-service-key':'9'.repeat(64)},body:JSON.stringify({eventId:randomUUID(),requestId:req.data.requestId,decision:'approved'})});assert.equal(r.status,200);
+ }
+ await approve(a);await approve(b);
+ const alt=(await call(identity,'POST','/v1/profiles',{displayName:'Alternate'},b.token)).data.id;
+ const path='/v1/profiles/'+alt,lookup='/v1/social/profiles/'+alt;
+ assert.equal((await call(identity,'PUT',path,{displayName:'Edited',bio:'Private biography',bioVisible:false},a.token)).status,404);
+ assert.equal((await call(identity,'PUT',path,{displayName:'Edited',bio:'Private biography',bioVisible:false},b.token)).status,204);
+ const card=await call(social,'GET',lookup,null,a.token);assert.equal(card.status,200);assert.deepEqual(card.data,{profileId:alt,displayName:'Edited',bio:null});
+ assert.equal((await call(identity,'PUT',path,{displayName:'Edited',bio:'Visible biography',bioVisible:true},b.token)).status,204);
+ const page=await call(social,'POST','/v1/social/profile-cards',{profileIds:[b.id,alt,randomUUID()]},a.token);
+ assert.equal(page.status,200);assert.equal(page.data.items.length,2);assert.deepEqual(page.data.items.find(x=>x.profileId===alt),{profileId:alt,displayName:'Edited',bio:'Visible biography'});
+ assert.equal((await call(social,'POST','/v1/social/profile-cards',{profileIds:[alt,alt]},a.token)).status,400);
+ assert.equal((await call(social,'POST','/v1/social/blocks/add',{targetProfileId:b.id},a.token)).status,204);
+ assert.equal((await call(social,'GET',lookup,null,a.token)).status,404);
+ assert.equal((await call(social,'POST','/v1/social/profile-cards',{profileIds:[b.id,alt]},a.token)).data.items.length,0);
+ assert.equal((await call(social,'POST','/v1/social/blocks/remove',{targetProfileId:alt},a.token)).status,204);
+ assert.equal((await call(identity,'DELETE',path,null,b.token)).status,204);
+ assert.equal((await call(social,'GET',lookup,null,a.token)).status,404);
+ assert.equal((await call(identity,'POST','/internal/v1/profile-cards',{profileIds:[b.id]},a.token)).status,401);
+});

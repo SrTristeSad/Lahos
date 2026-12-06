@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/session.dart';
 import 'feed_api.dart';
+import 'profiles_api.dart';
 
 String field(Json row,String key)=>row[key] is String?row[key] as String:'';
 String profileLabel(Session session,String id){
@@ -40,7 +41,7 @@ class _FeedScreenState extends State<FeedScreen>{
     setState((){loading=true;error=null;});
     try{
       final page=await api.list(following:following,cursor:more?cursor:null);
-      final rows=asList(page['items']);
+      final rows=await namedRows(widget.session,asList(page['items']));
       if(!mounted)return;
       setState((){
         final known=posts.map((x)=>x['id']).toSet();
@@ -96,7 +97,7 @@ class _FeedScreenState extends State<FeedScreen>{
       if(notice!=null)Text(notice!),if(loading)const LinearProgressIndicator(),
       if(!loading&&error==null&&posts.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Nenhuma publicação nesta página.')),
       for(final post in posts)Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Row(children:[const CircleAvatar(child:Icon(Icons.person_outline)),const SizedBox(width:10),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(profileLabel(widget.session,field(post,'profileId')),style:const TextStyle(fontWeight:FontWeight.w600)),Text(dateLabel(field(post,'createdAt')),style:Theme.of(context).textTheme.bodySmall)]))]),
+        Row(children:[const CircleAvatar(child:Icon(Icons.person_outline)),const SizedBox(width:10),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(resolvedName(post,profileLabel(widget.session,field(post,'profileId'))),style:const TextStyle(fontWeight:FontWeight.w600)),Text(dateLabel(field(post,'createdAt')),style:Theme.of(context).textTheme.bodySmall)]))]),
         const SizedBox(height:12),Text(field(post,'text')),const SizedBox(height:8),
         TextButton.icon(onPressed:loading||writing||!FeedApi.validId(field(post,'id'))?null:()=>setState(()=>detailId=field(post,'id')),icon:const Icon(Icons.chat_bubble_outline),label:const Text('Ver publicação e comentários')),
       ]))),
@@ -124,9 +125,9 @@ class _PostDetailState extends State<PostDetail>{
     if(loading)return;
     setState((){loading=true;error=null;});
     try{
-      final current=await api.detail(widget.id);
+      final current=(await namedRows(widget.session,[await api.detail(widget.id)])).single;
       final page=await api.comments(widget.id,cursor:more?cursor:null);
-      final rows=asList(page['items']);
+      final rows=await namedRows(widget.session,asList(page['items']));
       if(!mounted)return;
       setState((){
         post=current;
@@ -174,7 +175,7 @@ class _PostDetailState extends State<PostDetail>{
       if(notice!=null)Text(notice!),if(loading)const LinearProgressIndicator(),
       if(p!=null)...[
         Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text(profileLabel(widget.session,author),style:const TextStyle(fontWeight:FontWeight.bold)),Text(dateLabel(field(p,'createdAt'))),const SizedBox(height:12),Text(field(p,'text')),
+          Text(resolvedName(p,profileLabel(widget.session,author)),style:const TextStyle(fontWeight:FontWeight.bold)),Text(dateLabel(field(p,'createdAt'))),const SizedBox(height:12),Text(field(p,'text')),
           Wrap(spacing:6,children:[
             if(p['liked'] is bool&&p['likes'] is int)TextButton.icon(onPressed:disabled?null:()=>action(()=>api.like(widget.id,p['liked']!=true)),icon:Icon(p['liked']==true?Icons.favorite:Icons.favorite_border),label:Text('${p['likes']} · ${p['liked']==true?'Descurtir':'Curtir'}')),
             TextButton(onPressed:disabled?null:()=>report(),child:const Text('Denunciar')),
@@ -193,7 +194,7 @@ class _PostDetailState extends State<PostDetail>{
         FilledButton(onPressed:disabled?null:(){if(composer.text.trim().isNotEmpty)action(()=>api.comment(widget.id,composer.text),clear:true,success:'Comentário enviado.');},child:const Text('Comentar')),
         if(!loading&&comments.isEmpty)const Text('Nenhum comentário nesta página.'),
         for(final c in comments)Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text(profileLabel(widget.session,field(c,'profileId')),style:const TextStyle(fontWeight:FontWeight.w600)),Text(field(c,'text')),Text(dateLabel(field(c,'createdAt'))),
+          Text(resolvedName(c,profileLabel(widget.session,field(c,'profileId'))),style:const TextStyle(fontWeight:FontWeight.w600)),Text(field(c,'text')),Text(dateLabel(field(c,'createdAt'))),
           Wrap(children:[
             TextButton(onPressed:disabled?null:()=>report(commentId:field(c,'id')),child:const Text('Denunciar')),
             if(widget.session.profiles.any((x)=>x['id']==c['profileId']))TextButton(onPressed:disabled?null:()=>remove(commentId:field(c,'id')),child:const Text('Excluir')),

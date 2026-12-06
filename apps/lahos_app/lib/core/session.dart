@@ -100,6 +100,16 @@ class Session extends ChangeNotifier {
     await auth('POST','/v1/profiles',body:{'displayName':name.trim()});
     await reloadProfiles();
   }
+  Future<void> updateProfile(String id,String name,String bio,bool visible)async{
+    if(phase!=Phase.ready||!profiles.any((p)=>p['id']==id)){throw const ApiError(403);}
+    await auth('PUT','/v1/profiles/$id',body:{'displayName':name.trim(),'bio':bio.trim(),'bioVisible':visible});
+    await reloadProfiles();
+  }
+  Future<void> deleteAlternate(String id)async{
+    if(phase!=Phase.ready||!profiles.any((p)=>p['id']==id&&p['slot']!=0)){throw const ApiError(403);}
+    await auth('DELETE','/v1/profiles/$id');
+    await reloadProfiles();
+  }
   Future<void> logout()async{
     final token=_token;_clear('Sessão local encerrada.');
     if(token==null)return;

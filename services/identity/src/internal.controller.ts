@@ -1,8 +1,11 @@
 import { Body, Controller, Headers, Post, HttpCode, UnauthorizedException } from '@nestjs/common';
-import { IsUUID, IsOptional, IsIn, IsString, Length, Matches } from 'class-validator';
+import { IsUUID, IsOptional, IsIn, IsString, Length, Matches, IsArray, ArrayMinSize, ArrayMaxSize, ArrayUnique } from 'class-validator';
 import { timingSafeEqual } from 'node:crypto';
 import { IdentityService } from './identity.service';
 class ResolveInput { @IsUUID() profileId!:string; }
+class ProfileCardsInput {
+ @IsArray() @ArrayMinSize(1) @ArrayMaxSize(20) @ArrayUnique() @IsUUID('all',{each:true}) profileIds!:string[];
+}
 class PenaltyInput {
  @IsUUID() operationId!:string;
  @IsUUID() profileId!:string;
@@ -60,6 +63,12 @@ export class InternalController {
   const expected=process.env.SERVICE_KEY_CHANNELS,subjectKey=process.env.SUBJECT_KEY;
   if(!expected || !subjectKey || !/^[a-f0-9]{64}$/.test(expected) || !/^[a-f0-9]{64}$/.test(subjectKey) || !key || !/^[a-f0-9]{64}$/.test(key) || !timingSafeEqual(Buffer.from(key),Buffer.from(expected))) throw new UnauthorizedException();
   return this.identity.channelActor(auth,body.profileId,subjectKey);
+ }
+ @Post('profile-cards') @HttpCode(200)
+ profileCards(@Body() body:ProfileCardsInput,@Headers('x-service-key') key?:string){
+  const expected=process.env.SERVICE_KEY_SOCIAL;
+  if(!expected||!/^[a-f0-9]{64}$/.test(expected)||!key||!/^[a-f0-9]{64}$/.test(key)||!timingSafeEqual(Buffer.from(key),Buffer.from(expected)))throw new UnauthorizedException();
+  return this.identity.profileCards(body.profileIds);
  }
  @Post('public-target') @HttpCode(200)
  publicTarget(@Body() body:ResolveInput,@Headers('x-service-key') key?:string){

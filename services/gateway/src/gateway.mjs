@@ -10,10 +10,13 @@ const routes = [
  ['POST', /^\/v1\/auth\/(register|login|logout)$/],
  ['GET', /^\/v1\/profiles$/],
  ['POST', /^\/v1\/profiles$/],
+ ['PUT', /^\/v1\/profiles\/[0-9a-f-]{36}$/i],
  ['DELETE', /^\/v1\/profiles\/[0-9a-f-]{36}$/i],
  ['PUT', /^\/v1\/preferences\/interaction-profile$/]
 ];
 const socialRoutes=[
+ ['POST',/^\/v1\/social\/profile-cards$/],
+ ['GET',/^\/v1\/social\/profiles\/[0-9a-f-]{36}$/i],
  ['POST',/^\/v1\/social\/(?:profiles\/[0-9a-f-]{36}|posts\/[0-9a-f-]{36}(?:\/comments\/[0-9a-f-]{36})?)\/report$/i],
  ['GET',/^\/v1\/social\/(feed|following-feed)$/],
  ['PUT',/^\/v1\/social\/follows\/[0-9a-f-]{36}$/i],

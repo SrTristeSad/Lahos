@@ -4,6 +4,7 @@ import '../core/session.dart';
 import 'channels_api.dart';
 import 'feed.dart' show field, dateLabel, profileLabel, confirm;
 import 'feed_api.dart';
+import 'profiles_api.dart';
 
 const channelLabels={'traditional':'Tradicional','video':'Vídeos','shorts':'Shorts'};
 const sectionLabels={'timeline':'Timeline','community':'Comunidade','videos':'Vídeos','shorts':'Shorts','drafts':'Rascunhos'};
@@ -225,7 +226,7 @@ class _ChannelEntryPageState extends State<ChannelEntryPage>{
       final current=await api.entry(widget.channelId,widget.entryId);
       if(current['kind']!='text'){throw const ApiError(404);}
       final page=await api.comments(widget.channelId,widget.entryId,cursor:more?cursor:null);
-      final rows=asList(page['items']);
+      final rows=await namedRows(widget.session,asList(page['items']));
       if(!mounted){return;}
       setState((){
         entry=current;
@@ -272,7 +273,7 @@ class _ChannelEntryPageState extends State<ChannelEntryPage>{
         FilledButton(onPressed:disabled?null:(){if(text.text.trim().isNotEmpty){action(()=>api.comment(widget.channelId,widget.entryId,text.text),'Comentário enviado.',clear:true);}},child:const Text('Comentar')),
         if(!busy&&comments.isEmpty)const Text('Nenhum comentário nesta página.'),
         for(final c in comments)Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text(profileLabel(widget.session,field(c,'profileId')),style:const TextStyle(fontWeight:FontWeight.bold)),Text(field(c,'text')),Text(dateLabel(field(c,'createdAt'))),
+          Text(resolvedName(c,profileLabel(widget.session,field(c,'profileId'))),style:const TextStyle(fontWeight:FontWeight.bold)),Text(field(c,'text')),Text(dateLabel(field(c,'createdAt'))),
           if(widget.owner)SelectableText('ID: ${field(c,'id')}',style:Theme.of(context).textTheme.bodySmall),
           Wrap(children:[
             TextButton(onPressed:disabled?null:()=>report(comment:field(c,'id')),child:const Text('Denunciar')),

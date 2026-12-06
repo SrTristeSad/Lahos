@@ -5,6 +5,7 @@ import 'feed.dart' show field, profileLabel, dateLabel;
 import '../core/refresh_hints.dart';
 import 'feed_api.dart';
 import 'messenger_api.dart';
+import 'profiles_api.dart';
 import 'group.dart';
 
 Future<String?> askText(BuildContext context,String title,String label,int limit)=>showDialog<String>(
@@ -43,7 +44,7 @@ class _MessengerScreenState extends State<MessengerScreen>{
     setState((){busy=true;error=null;});
     try{
       final result=groups?await api.groups():await api.chats(cursor:more?cursor:null);
-      final rows=asList(result['items']);
+      final rows=groups?asList(result['items']):await namedRows(widget.session,asList(result['items']),key:'peerProfileId');
       if(!mounted){return;}
       setState((){
         final ids=items.map((x)=>x['id']).toSet();
@@ -72,7 +73,7 @@ class _MessengerScreenState extends State<MessengerScreen>{
   @override Widget build(BuildContext context){
     final row=selected;
     if(row!=null){
-      return groups?GroupPage(key:ValueKey(row['id']),session:widget.session,id:field(row,'id'),name:field(row,'name'),onClose:close):DirectPage(key:ValueKey(row['id']),session:widget.session,id:field(row,'id'),peer:field(row,'peerProfileId'),onClose:close);
+      return groups?GroupPage(key:ValueKey(row['id']),session:widget.session,id:field(row,'id'),name:field(row,'name'),onClose:close):DirectPage(key:ValueKey(row['id']),session:widget.session,id:field(row,'id'),peer:field(row,'peerProfileId'),peerName:field(row,'resolvedName'),onClose:close);
     }
     return RefreshIndicator(onRefresh:()=>load(),child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
       Text('Chat',style:Theme.of(context).textTheme.headlineSmall),
@@ -88,7 +89,7 @@ class _MessengerScreenState extends State<MessengerScreen>{
       if(!busy&&error==null&&items.isEmpty)const Text('Nenhuma conversa disponível para este perfil.'),
       for(final p in items)Card(child:ListTile(
         leading:Icon(groups?Icons.groups_outlined:Icons.chat_bubble_outline),
-        title:Text(groups?field(p,'name'):profileLabel(widget.session,field(p,'peerProfileId'))),
+        title:Text(groups?field(p,'name'):resolvedName(p,profileLabel(widget.session,field(p,'peerProfileId')))),
         subtitle:Text(groups?'Participação: ${p['presentationState']??'—'}':'Não lidas: ${p['unread']??'—'}'),
         onTap:busy||!FeedApi.validId(field(p,'id'))?null:()=>setState(()=>selected=p),
       )),
@@ -98,9 +99,9 @@ class _MessengerScreenState extends State<MessengerScreen>{
 }
 class DirectPage extends StatefulWidget{
   final Session session;
-  final String id,peer;
+  final String id,peer,peerName;
   final VoidCallback onClose;
-  const DirectPage({super.key,required this.session,required this.id,required this.peer,required this.onClose});
+  const DirectPage({super.key,required this.session,required this.id,required this.peer,this.peerName='',required this.onClose});
   @override State<DirectPage> createState()=>_DirectPageState();
 }
 class _DirectPageState extends State<DirectPage>{
@@ -143,7 +144,7 @@ class _DirectPageState extends State<DirectPage>{
     finally{if(mounted){setState(()=>writing=false);}}
   }
   @override Widget build(BuildContext context)=>Column(children:[
-    Row(children:[IconButton(onPressed:writing?null:widget.onClose,icon:const Icon(Icons.arrow_back),tooltip:'Voltar'),Expanded(child:Text(widget.peer.isEmpty?'Conversa privada':profileLabel(widget.session,widget.peer),maxLines:2,overflow:TextOverflow.ellipsis)),IconButton(onPressed:busy||writing?null:()=>load(),icon:const Icon(Icons.refresh),tooltip:'Atualizar')]),
+    Row(children:[IconButton(onPressed:writing?null:widget.onClose,icon:const Icon(Icons.arrow_back),tooltip:'Voltar'),Expanded(child:Text(widget.peerName.isNotEmpty?widget.peerName:widget.peer.isEmpty?'Conversa privada':profileLabel(widget.session,widget.peer),maxLines:2,overflow:TextOverflow.ellipsis)),IconButton(onPressed:busy||writing?null:()=>load(),icon:const Icon(Icons.refresh),tooltip:'Atualizar')]),
     if(error!=null)Text(error!),if(notice!=null)Text(notice!),if(busy)const LinearProgressIndicator(),
     if(browsingHistory)const Text('Histórico aberto. Atualize para voltar às mensagens recentes.'),
     Expanded(child:ListView(reverse:true,padding:const EdgeInsets.all(12),children:[

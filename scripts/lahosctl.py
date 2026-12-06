@@ -19,6 +19,7 @@ import tempfile
 import urllib.request
 import json
 import lahos_backup as backup_tools
+import lahos_monitor as monitor_tools
 
 ROOT = Path("/opt/lahos")
 CONFIG = Path("/etc/lahos")
@@ -600,6 +601,48 @@ def version():
     if UPDATE_MARKER.exists():
         print("ATENCAO: manutencao interrompida.")
 
+
+def diagnose(as_json=False):
+    try:
+        envs=load_config()
+        passwords={s:db_password(s,envs[s]) for s in monitor_tools.QUERIES}
+    except (Failure,OSError):
+        passwords={}
+    snap=monitor_tools.collect(PORTS,HEALTH,START_ORDER,DATABASES,
+        {"system":Path("/"),"code":ROOT,"media":MEDIA,"backup":BACKUPS if BACKUPS.exists() else BACKUPS.parent},
+        passwords,RESTORE_MARKER.exists() or UPDATE_MARKER.exists())
+    if as_json:print(json.dumps(snap,sort_keys=True,ensure_ascii=False))
+    else:monitor_tools.print_summary(snap)
+    return 1 if snap["alerts"] else 0
+
+def monitor_enable():
+    load_config()
+    if RESTORE_MARKER.exists() or UPDATE_MARKER.exists():
+        raise Failure("Manutencao incompleta.")
+    for suffix in ("service","timer"):
+        name="lahos-monitor."+suffix
+        source=ROOT/"infrastructure"/"systemd"/name
+        target=UNITS/name
+        if target.is_symlink():raise Failure("Unidade simbolica inesperada.")
+        fd,temp=tempfile.mkstemp(dir=UNITS,prefix=".lahos-monitor-")
+        try:
+            with os.fdopen(fd,"w") as file:file.write(source.read_text())
+            os.chmod(temp,0o644);os.replace(temp,target)
+        finally:
+            if os.path.exists(temp):os.unlink(temp)
+    run(["systemctl","daemon-reload"])
+    run(["systemctl","enable","--now","lahos-monitor.timer"])
+    print("Monitoramento local habilitado. Consulte monitor logs.")
+
+def monitor_action(action):
+    if action=="disable":
+        run(["systemctl","disable","--now","lahos-monitor.timer"])
+        run(["systemctl","stop","lahos-monitor.service"])
+    elif action=="status":
+        run(["systemctl","status","lahos-monitor.timer","--no-pager"])
+    elif action=="logs":
+        run(["journalctl","-u","lahos-monitor.service","-n","20","--no-pager"])
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="command",required=True)
@@ -610,6 +653,8 @@ def main():
     logs=sub.add_parser("logs");logs.add_argument("service",choices=START_ORDER)
     sub.add_parser("backup")
     sub.add_parser("version")
+    diag=sub.add_parser("diagnose");diag.add_argument("--json",action="store_true")
+    monitor=sub.add_parser("monitor");monitor.add_argument("action",choices=("enable","disable","status","logs"))
     update=sub.add_parser("update");update.add_argument("--source",type=Path,required=True)
     rollback=sub.add_parser("rollback");rollback.add_argument("commit");rollback.add_argument("--confirm",required=True)
     verify=sub.add_parser("verify-backup");verify.add_argument("name")
@@ -617,6 +662,8 @@ def main():
     args=parser.parse_args()
     require_root()
     if args.command=="status":return status()
+    if args.command=="monitor" and args.action!="enable":
+        monitor_action(args.action);return 0
     if args.command=="logs":
         run(["journalctl","-u","lahos-"+args.service+".service","-n","100","--no-pager"]);return 0
     with exclusive():
@@ -624,6 +671,8 @@ def main():
         elif args.command in ("start","stop","enable","disable"):lifecycle(args.command)
         elif args.command=="backup":backup_all()
         elif args.command=="version":version()
+        elif args.command=="diagnose":return diagnose(args.json)
+        elif args.command=="monitor":monitor_enable()
         elif args.command=="update":update_release(args.source.resolve())
         elif args.command=="rollback":rollback_release(args.commit,args.confirm)
         elif args.command=="verify-backup":verify_backup(args.name)

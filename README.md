@@ -19,3 +19,5 @@ O Identity possui uma base de autorização temporária separada da sessão comu
 O utilitário nativo `scripts/lahosctl.py` organiza instalação inicial, configuração de credenciais, bancos, migrações, unidades systemd, status e logs. Veja [o guia LahosCTL](docs/lahosctl.md). Não exige Docker. Inclui backup e restauração offline gerenciados; atualização automática ainda pendente.
 
 O LahosCTL oferece atualização offline e rollback de código com esquema compatível. Não há rollback automático de dados nem atualização pela internet.
+
+Diagnóstico local e coleta periódica opcionais: `lahosctl.py diagnose` e `lahosctl.py monitor enable`. Sem nova porta pública; veja o guia LahosCTL.

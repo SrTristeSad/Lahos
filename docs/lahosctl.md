@@ -74,3 +74,23 @@ A atualização compila o release em área separada, valida o conjunto de chaves
 As unidades geradas bloqueiam início enquanto os marcadores restore/update existirem. A troca usa duas renomeações, não é atômica em conjunto com migrações de vários bancos. Falha exige intervenção manual; preserve backup, versões e marcador. Não contorne o bloqueio via systemctl. Restaure o backup pré-atualização em destino limpo se necessário; não apague bancos originais. Não há rollback automático de dados. Não inicie serviços externamente durante manutenção.
 
 Rollback de código: com serviços parados, execute `sudo python3 /opt/lahos/scripts/lahosctl.py rollback COMMIT_COMPLETO --confirm COMMIT_COMPLETO`. Somente aceita releases arquivados contendo este protocolo e com hashes de migrações exatamente iguais ao histórico de todos os bancos. Cria outro backup antes da troca; nunca executa SQL reverso. Releases anteriores ao protocolo não são aceitos. Igualdade de esquema não garante compatibilidade semântica. Valide aplicação e dados antes de reiniciar. Não há limpeza automática do arquivo de releases. Testes unitários cobrem histórico e hashes; o ciclo completo em Linux real ainda não foi validado.
+
+
+## Diagnóstico e monitoramento local
+
+Execute `sudo python3 /opt/lahos/scripts/lahosctl.py diagnose` para uma coleta pontual ou acrescente `--json` para saída estruturada (formato 1). Não é uma API pública. O código de retorno é 0 sem alertas, 1 quando há alertas ou falha. Métricas ausentes são null, nunca zero inventado.
+
+A coleta mede CPU do host pela diferença de contadores de /proc/stat em 0,5 segundo, memória por MemAvailable, swap, load average e espaço nos volumes do sistema, código, mídia e backup. Mostra ActiveState/SubState, reinícios, memória e CPU cumulativa por unidade quando o systemd fornece os valores (CPUUsageNSec não é porcentagem). Faz GET local sem proxy nem redirecionamento nas dez APIs e mede tempo de resposta HTTP, não uma operação social completa. Media Worker possui estado systemd e fila, sem endpoint HTTP. PostgreSQL fornece conexões de clientes, limite e tamanho dos oito bancos. Consultas com timeout coletam apenas agregados de fila de mídia (estados, idade, classificação pendente), outbox de notificações (pendentes, devidos, retries, idade) e denúncias (abertas/encaminhadas, idade). Não inclui texto, IDs de usuários, credenciais, SQL bruto de sessões ou conteúdo de mídia. Resultados ausentes/indisponíveis são sinalizados. Não prova consistência de dados, sucesso de cada operação ou saúde de provedores externos.
+
+Alertas locais iniciais: CPU >=90% em uma amostra, RAM >=90%, disco >=85% (crítico >=95%), conexões >=80% do limite, mídia aguardando >=10 minutos ou processando >=5 minutos, outbox >=10 minutos, unidade/API indisponível, banco ausente e marcador de manutenção. São heurísticas provisórias, não diagnóstico definitivo. Falhas de mídia acumuladas e denúncias abertas são métricas, não alertas automáticos de violação. Pode haver alertas durante uma manutenção planejada.
+
+Monitoramento periódico opcional:
+
+```bash
+sudo python3 /opt/lahos/scripts/lahosctl.py monitor enable
+sudo python3 /opt/lahos/scripts/lahosctl.py monitor status
+sudo python3 /opt/lahos/scripts/lahosctl.py monitor logs
+sudo python3 /opt/lahos/scripts/lahosctl.py monitor disable
+```
+
+O timer systemd executa a coleta cerca de 60 segundos após a conclusão anterior e registra JSON no journal. Executa localmente como root para ler configuração protegida e métricas PostgreSQL; não abre porta de rede. Não instala Prometheus, Grafana ou dependências extras. Não reinicia serviços, não limpa filas, não envia alertas externos nem persiste histórico próprio. Retenção depende do journald. Desabilite o timer antes de backup, atualização, restauração ou migração; reabilite após validar o servidor. Coletas usam o bloqueio LahosCTL para não concorrer com operações gerenciadas; uma coleta pode ser recusada se houver manutenção. Marcadores bloqueiam o timer. Não use clientes externos durante manutenção. O teste unitário verifica cálculos, tratamento de métricas ausentes e regras de alerta; timer, permissões e comportamento sob carga ainda precisam ser ensaiados em Linux real.

@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect Lahos diagnostics every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=60s
+AccuracySec=10s
+Unit=lahos-monitor.service
+
+[Install]
+WantedBy=timers.target

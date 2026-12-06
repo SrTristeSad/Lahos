@@ -1,0 +1,19 @@
+[Unit]
+Description=Lahos local diagnostic snapshot
+After=postgresql.service
+ConditionPathExists=!/etc/lahos/.restore-in-progress
+ConditionPathExists=!/etc/lahos/.update-in-progress
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/lahos
+ExecStart=/usr/bin/python3 /opt/lahos/scripts/lahosctl.py diagnose --json
+SuccessExitStatus=1
+TimeoutStartSec=120
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1

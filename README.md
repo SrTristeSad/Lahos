@@ -35,3 +35,7 @@ Primeira versão Flutter/Dart em `apps/lahos_app/`. Consulte [o guia Android](ap
 O workflow [Lahos App CI](https://github.com/SrTristeSad/Lahos/actions/workflows/app-ci.yml) agora inclui build debug e artefato para main, condicionado à aprovação da análise/testes e verificação do APK. Instruções de instalação por USB e túnel SSH: [guia Android](apps/lahos_app/README.md#apk-de-desenvolvimento-windows--android). Sem distribuição pública ou assinatura de produção.
 
 Para instalar o APK de desenvolvimento no Windows, consulte o [guia de instalação local assistida](docs/android-local.md). O script auxiliar verifica o artefato e solicita confirmação antes da instalação; não desinstala versões anteriores.
+
+### Laboratório local descartável
+
+[Guia do laboratório nativo](docs/lab-local.md): validação ponta a ponta dos serviços com bancos temporários e contas sintéticas, sem Docker e sem tocar na instalação oficial. Permite teste manual do APK pelo túnel SSH.

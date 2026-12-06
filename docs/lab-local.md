@@ -1,0 +1,29 @@
+# Laboratório nativo do Lahos
+
+Ambiente descartável para teste de integração e teste manual no Android. Não utiliza /opt/lahos, /etc/lahos, PostgreSQL da instalação oficial ou dados reais. Executado por usuário Linux comum, sem Docker, sem sudo no script. Usa PostgreSQL 16 temporário, socket privado, credenciais distintas, nove serviços no loopback (44100–44108), banco na porta 44110. Não inicia Admin nem Media Worker: esta etapa testa texto e metadados. Nunca expor o laboratório à internet, não utilizar dados reais.
+
+## Preparar
+
+Em um checkout confiável e atualizado, com Node.js 22+, npm, Python 3 e PostgreSQL 16 instalados:
+
+```sh
+for service in identity trust media social channels notifications messenger discovery gateway; do
+  (cd "services/$service" && npm install) || break
+done
+(cd services/identity && npm run build)
+python3 scripts/lahos_lab.py
+```
+
+O script testa saúde, cadastro e login sintéticos, rejeição antes da maioridade, verificação pelo contrato interno de teste com chave aleatória do laboratório, isolamento de perfis, Feed, inscrição e comunidade, supergrupo e respostas, mensagens privadas, outbox/notificações, bloqueio de mídia, bloqueios por conta e logout. As flags de bypass permanecem falsas. A chave do provedor sintético não é entregue ao aplicativo nem à instalação principal. Nenhum usuário real é verificado.
+
+## Teste manual com o APK existente
+
+Para manter o laboratório aberto em uma sessão SSH interativa no servidor, execute `python3 scripts/lahos_lab.py --serve`. Após os testes, aparecem dois logins fictícios com senhas aleatórias. Mantenha o processo aberto durante o teste; o encerramento remove bancos e arquivos temporários. No Windows, em outro terminal, redirecione a porta esperada pelo APK para o laboratório:
+
+```powershell
+ssh -N -L 4100:127.0.0.1:44100 usuario@IP_DO_SERVIDOR
+```
+
+Use o APK Lahos Dev já compilado e o script de instalação do [guia Android](android-local.md). Confirme que o túnel aponta para 44100, não para o Gateway oficial. Abra o app, escolha Testar conexão e entre com um dos logins sintéticos exibidos no terminal do laboratório. Teste os dados preparados. O laboratório permanece isolado em loopback; não encaminhe PostgreSQL, serviços internos ou chaves. Ao terminar, encerre o túnel, remova adb reverse e use Ctrl+C no laboratório.
+
+O script tenta finalizar os processos e parar PostgreSQL antes de remover o diretório temporário. Se não conseguir confirmar a parada, preserva o diretório privado e informa o caminho. Interrupção forçada, queda de energia ou kill -9 podem deixar processos/arquivos; não remova diretórios de dados com servidor ativo. Não é um instalador de produção. Não garante isolamento contra outros processos privilegiados do mesmo host. Use em máquina de desenvolvimento confiável. Os testes de integração ainda não substituem teste físico, provedor real de maioridade ou homologação de produção.

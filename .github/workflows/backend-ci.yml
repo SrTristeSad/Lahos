@@ -267,3 +267,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash -n scripts/backup-identity.sh && bash -n scripts/restore-identity.sh
+
+  native-lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-16
+      - name: Install native lab dependencies
+        run: |
+          set -e
+          for service in identity trust media social channels notifications messenger discovery gateway; do
+            (cd "services/$service" && npm install)
+          done
+          (cd services/identity && npm run build)
+      - run: python3 scripts/lahos_lab.py

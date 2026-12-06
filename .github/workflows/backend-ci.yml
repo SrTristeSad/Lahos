@@ -3,16 +3,34 @@ on:
   push:
     paths:
       - 'services/**'
+      - 'scripts/**'
       - '.github/workflows/backend-ci.yml'
   pull_request:
     paths:
       - 'services/**'
+      - 'scripts/**'
       - '.github/workflows/backend-ci.yml'
 permissions:
   contents: read
 jobs:
-  identity-build:
+  identity-integration:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: lahos_test
+          POSTGRES_PASSWORD: test_only
+          POSTGRES_DB: lahos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lahos_test -d lahos_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_test
     defaults:
       run:
         working-directory: services/identity
@@ -23,6 +41,8 @@ jobs:
           node-version: '22'
       - run: npm install
       - run: npm run build
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_initial.sql
+      - run: node --test test/integration.mjs
   gateway-test:
     runs-on: ubuntu-latest
     defaults:
@@ -34,3 +54,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm test
+  scripts-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n scripts/backup-identity.sh scripts/restore-identity.sh

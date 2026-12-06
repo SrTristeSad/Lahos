@@ -12,7 +12,7 @@ function field(body,key,max){
 }
 function url(v){const u=new URL(v);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid dependency URL');return u;}
 const dto=r=>({reviewState:r.review_state,mediaKind:r.media_kind??null,id:r.id,groupId:r.group_id,profileId:r.author_profile_id,text:r.body,parentId:r.parent_id,createdAt:r.created_at,...(r.likes!==undefined?{likes:r.likes,replies:r.replies,liked:r.liked}: {})});
-export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,events={},mediaUrl='http://127.0.0.1:4106',mediaKey,allowGroupMedia=false}){
+export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,allowUnverified=false,events={},mediaUrl='http://127.0.0.1:4106',mediaKey,allowGroupMedia=false,notificationAccessKey}){
  const identity=url(identityUrl),trust=url(trustUrl),media=url(mediaUrl);
  if(allowGroupMedia&&!hex.test(mediaKey??''))throw new Error('Missing Media credential');
  if(!hex.test(identityKey??'')||!hex.test(trustKey??''))throw new Error('Missing credentials');
@@ -244,7 +244,7 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
   const target=await call(identity,'messenger-target',identityKey,a.auth,{profileId});
   if(!target||target.profileId!==profileId||(target.ageVerified!==true&&!allowUnverified))throw new ApiError(404,'Conversation unavailable');
  }
- installDirect(app,{pool,actor,blocked,targetActive,id,field,ApiError,events});
+ installDirect(app,{pool,actor,blocked,targetActive,id,field,ApiError,events,notificationAccessKey});
 
  app.get('/v1/messenger/groups/:groupId/gallery',async(req,res)=>{
   if(!allowGroupMedia)throw new ApiError(404,'Gallery unavailable');

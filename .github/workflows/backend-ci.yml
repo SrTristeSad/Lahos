@@ -90,10 +90,22 @@ jobs:
         working-directory: services/messenger
         env:
           MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
+      - run: psql "$MESSENGER_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/005_notification_outbox.sql
+        working-directory: services/messenger
+        env:
+          MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lahos_notifications_test'
+      - run: npm install
+        working-directory: services/notifications
+      - run: psql "$NOTIFICATIONS_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_initial.sql
+        working-directory: services/notifications
+        env:
+          NOTIFICATIONS_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_notifications_test
       - run: npm test
         working-directory: services/messenger
         env:
           MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
+          NOTIFICATIONS_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_notifications_test
           TRUST_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_trust_test
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lahos_channels_test'
       - run: npm install

@@ -1,12 +1,14 @@
 import {Pool} from 'pg';
 import {createMessenger} from './app.mjs';
 import {attachRealtime} from './realtime.mjs';
+import {startOutbox} from './outbox.mjs';
 if(!process.env.DATABASE_URL)throw new Error('DATABASE_URL is required');
 const pool=new Pool({connectionString:process.env.DATABASE_URL,max:5});
 const allowUnverified=process.env.NODE_ENV!=='production'&&process.env.ALLOW_UNVERIFIED_DEV==='true';
 const events={};
-const app=createMessenger({pool,identityUrl:process.env.IDENTITY_URL??'http://127.0.0.1:4101',trustUrl:process.env.TRUST_URL??'http://127.0.0.1:4102',identityKey:process.env.IDENTITY_MESSENGER_KEY,trustKey:process.env.TRUST_MESSENGER_KEY,allowUnverified,events,mediaUrl:process.env.MEDIA_URL,mediaKey:process.env.MESSENGER_MEDIA_KEY,allowGroupMedia:process.env.NODE_ENV!=='production'&&process.env.ALLOW_GROUP_MEDIA_DEV==='true'});
+const app=createMessenger({pool,identityUrl:process.env.IDENTITY_URL??'http://127.0.0.1:4101',trustUrl:process.env.TRUST_URL??'http://127.0.0.1:4102',identityKey:process.env.IDENTITY_MESSENGER_KEY,trustKey:process.env.TRUST_MESSENGER_KEY,allowUnverified,events,notificationAccessKey:process.env.NOTIFICATIONS_MESSENGER_KEY,mediaUrl:process.env.MEDIA_URL,mediaKey:process.env.MESSENGER_MEDIA_KEY,allowGroupMedia:process.env.NODE_ENV!=='production'&&process.env.ALLOW_GROUP_MEDIA_DEV==='true'});
+const stopOutbox=process.env.MESSENGER_NOTIFICATIONS_KEY?startOutbox({pool,notificationsUrl:process.env.NOTIFICATIONS_URL??'http://127.0.0.1:4108',ingestKey:process.env.MESSENGER_NOTIFICATIONS_KEY}):async()=>{};
 const server=app.listen(Number(process.env.PORT??4104),process.env.HOST??'127.0.0.1');
 const closeRealtime=attachRealtime(server,events);
 server.requestTimeout=15000;server.headersTimeout=10000;
-for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{closeRealtime();server.close(async()=>{await pool.end();process.exit(0);});});
+for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{closeRealtime();server.close(async()=>{await stopOutbox();await pool.end();process.exit(0);});});

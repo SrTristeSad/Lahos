@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {WebSocket} from 'ws';
 import {createGateway} from '../../gateway/src/gateway.mjs';
-const identity='http://127.0.0.1:4193',trust='http://127.0.0.1:4194',messenger='http://127.0.0.1:4196';
+const identity='http://127.0.0.1:4193',trust='http://127.0.0.1:4194',messenger='http://127.0.0.1:4196',notifications='http://127.0.0.1:4200';
 const children=[];
 async function start(args,env,health){
  const child=spawn(process.execPath,args,{env:{...process.env,...env},stdio:'inherit'});
@@ -17,9 +17,10 @@ async function start(args,env,health){
  }throw new Error('Startup timeout');
 }
 before(async()=>{
- await start(['../identity/dist/main.js'],{PORT:'4193',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MESSENGER:'f'.repeat(64)},identity+'/v1/health');
- await start(['../trust/src/main.mjs'],{PORT:'4194',HOST:'127.0.0.1',DATABASE_URL:process.env.TRUST_DATABASE_URL,IDENTITY_URL:identity,IDENTITY_TRUST_KEY:'a'.repeat(64),CALLER_KEY_MESSENGER:'c'.repeat(64)},trust+'/health');
- await start(['src/main.mjs'],{PORT:'4196',HOST:'127.0.0.1',DATABASE_URL:process.env.MESSENGER_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,IDENTITY_MESSENGER_KEY:'f'.repeat(64),TRUST_MESSENGER_KEY:'c'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true'},messenger+'/health');
+ await start(['../identity/dist/main.js'],{PORT:'4193',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),SUBJECT_KEY:'b'.repeat(64),SERVICE_KEY_MESSENGER:'f'.repeat(64),SERVICE_KEY_NOTIFICATIONS:'e'.repeat(64)},identity+'/v1/health');
+ await start(['../trust/src/main.mjs'],{PORT:'4194',HOST:'127.0.0.1',DATABASE_URL:process.env.TRUST_DATABASE_URL,IDENTITY_URL:identity,IDENTITY_TRUST_KEY:'a'.repeat(64),CALLER_KEY_MESSENGER:'c'.repeat(64),CALLER_KEY_SOCIAL:'7'.repeat(64)},trust+'/health');
+ await start(['src/main.mjs'],{PORT:'4196',HOST:'127.0.0.1',DATABASE_URL:process.env.MESSENGER_DATABASE_URL,IDENTITY_URL:identity,TRUST_URL:trust,IDENTITY_MESSENGER_KEY:'f'.repeat(64),TRUST_MESSENGER_KEY:'c'.repeat(64),NOTIFICATIONS_URL:notifications,MESSENGER_NOTIFICATIONS_KEY:'8'.repeat(64),NOTIFICATIONS_MESSENGER_KEY:'9'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true'},messenger+'/health');
+ await start(['../notifications/src/main.mjs'],{PORT:'4200',HOST:'127.0.0.1',DATABASE_URL:process.env.NOTIFICATIONS_DATABASE_URL,IDENTITY_URL:identity,MESSENGER_URL:messenger,IDENTITY_NOTIFICATIONS_KEY:'e'.repeat(64),MESSENGER_NOTIFICATIONS_KEY:'8'.repeat(64),NOTIFICATIONS_MESSENGER_KEY:'9'.repeat(64),NODE_ENV:'test',ALLOW_UNVERIFIED_DEV:'true'},notifications+'/health');
 });
 after(async()=>{await Promise.all(children.map(c=>c.exitCode!==null?Promise.resolve():new Promise(r=>{c.once('exit',r);c.kill();})));});
 async function call(base,method,path,body,token,profile){
@@ -193,4 +194,41 @@ test('group realtime protects pending messages and checks current memberships',a
   await new Promise(r=>setTimeout(r,400));
   assert.equal(memberEvents.length,1);assert.equal(outsideEvents.length,0);
  }finally{for(const ws of clients)ws.terminate();}
+});
+
+
+test('durable direct notifications, profile privacy, idempotency and block filtering',async()=>{
+ const sender=await account(),recipient=await account();
+ const alias=await call(identity,'POST','/v1/profiles',{displayName:'Notification alias'},recipient.token);
+ assert.equal(alias.status,201);const alt=alias.data.id;
+ const gateway=createGateway({identityUrl:identity,messengerUrl:messenger,notificationsUrl:notifications});
+ gateway.listen(0,'127.0.0.1');await once(gateway,'listening');const base='http://127.0.0.1:'+gateway.address().port;
+ const inbox=(profile,suffix='')=>call(base,'GET','/v1/notifications'+suffix,null,recipient.token,profile);
+ try{
+  const chat=await call(base,'POST','/v1/messenger/direct',{targetProfileId:alt},sender.token,sender.id);
+  assert.equal(chat.status,201);const chatId=chat.data.id;
+  const message=await call(base,'POST','/v1/messenger/direct/'+chatId+'/messages',{text:'Private test body'},sender.token,sender.id);
+  assert.equal(message.status,201);
+  let items=[];
+  for(let i=0;i<80;i++){
+   const response=await inbox(alt);assert.equal(response.status,200);items=response.data.items;
+   if(items.some(x=>x.chatId===chatId))break;await new Promise(r=>setTimeout(r,150));
+  }
+  const n=items.find(x=>x.chatId===chatId);assert.ok(n);assert.equal(n.type,'direct.message');assert.equal(n.readAt,null);
+  assert.ok(!('text' in n)&&!('senderProfileId' in n)&&!('recipientProfileId' in n));
+  assert.equal((await inbox(recipient.id)).data.items.length,0);
+  assert.equal((await call(base,'GET','/v1/notifications',null,sender.token,sender.id)).data.items.length,0);
+  const event={eventId:n.id,recipientProfileId:alt,chatId};
+  const retry=await fetch(notifications+'/internal/v1/events/direct-message',{method:'POST',headers:{'content-type':'application/json','x-service-key':'8'.repeat(64)},body:JSON.stringify(event)});
+  assert.equal(retry.status,204);assert.equal((await inbox(alt)).data.items.filter(x=>x.chatId===chatId).length,1);
+  assert.equal((await call(base,'PUT','/v1/notifications/'+n.id+'/read',null,recipient.token,recipient.id)).status,404);
+  assert.equal((await call(base,'PUT','/v1/notifications/'+n.id+'/read',null,recipient.token,alt)).status,204);
+  assert.equal((await inbox(alt,'?unread=true')).data.items.length,0);
+  assert.ok((await inbox(alt)).data.items[0].readAt);
+  const block=await fetch(trust+'/internal/v1/blocks/add',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+recipient.token,'x-service-name':'social','x-service-key':'7'.repeat(64)},body:JSON.stringify({actorProfileId:alt,targetProfileId:sender.id})});
+  assert.equal(block.status,204);
+  assert.equal((await inbox(alt)).data.items.length,0);
+  assert.equal((await call(base,'POST','/internal/v1/events/direct-message',event,recipient.token,alt)).status,404);
+  assert.equal((await call(base,'POST','/internal/v1/notification-access',{chatId},recipient.token,alt)).status,404);
+ }finally{await new Promise(r=>gateway.close(r));}
 });

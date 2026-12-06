@@ -1,6 +1,6 @@
-import {randomUUID} from 'node:crypto';
+import {randomUUID,timingSafeEqual} from 'node:crypto';
 
-export function installDirect(app,{pool,actor,blocked,targetActive,id,field,ApiError,events}){
+export function installDirect(app,{pool,actor,blocked,targetActive,id,field,ApiError,events,notificationAccessKey}){
  const base='/v1/messenger/direct';
  const peer=(chat,profile)=>chat.profile_a===profile?chat.profile_b:chat.profile_a;
  const chatDto=(chat,profile)=>({id:chat.id,peerProfileId:peer(chat,profile),createdAt:chat.created_at});
@@ -19,6 +19,13 @@ export function installDirect(app,{pool,actor,blocked,targetActive,id,field,ApiE
   await permitted(a,peer(rows[0],a.profileId));
   return rows[0];
  }
+ app.post('/internal/v1/notification-access',async(req,res)=>{
+  const key=req.get('x-service-key');
+  if(!/^[a-f0-9]{64}$/.test(notificationAccessKey??'')||!/^[a-f0-9]{64}$/.test(key??'')||!timingSafeEqual(Buffer.from(key),Buffer.from(notificationAccessKey)))throw new ApiError(401,'Unauthorized service');
+  const a=await actor(req);
+  try{await access(a,field(req.body,'chatId',36));res.json({allowed:true});}
+  catch(e){if(e instanceof ApiError&&e.status===404)return res.json({allowed:false});throw e;}
+ });
  events.authorize=async(auth,profileId)=>actor({get:k=>k==='authorization'?auth:k==='x-profile-id'?profileId:undefined});
  events.access=async(a,chatId)=>access(a,chatId);
  app.post(base,async(req,res)=>{
@@ -48,7 +55,9 @@ export function installDirect(app,{pool,actor,blocked,targetActive,id,field,ApiE
    await c.query('BEGIN');
    await c.query('SELECT id FROM direct_chats WHERE id=$1 FOR UPDATE',[chat.id]);
    const {rows}=await c.query('INSERT INTO direct_messages(chat_id,sender_profile_id,body) VALUES($1,$2,$3) RETURNING *',[chat.id,a.profileId,body]);
-   row=rows[0];await c.query('COMMIT');
+   row=rows[0];
+   await c.query('INSERT INTO notification_outbox(id,recipient_profile_id,chat_id) VALUES($1,$2,$3)',[randomUUID(),peer(chat,a.profileId),chat.id]);
+   await c.query('COMMIT');
   }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
   res.status(201).json(messageDto(row));
   events.publish?.(chat.id,[chat.profile_a,chat.profile_b]);

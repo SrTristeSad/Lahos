@@ -63,8 +63,8 @@ class _RemoteListState extends State<RemoteList>{
       });
     }catch(e){
       if(mounted&&current==generation){setState((){items=[];cursor=null;error=errorText(e);});}
-      // Recheck authorization only after a real denial, not automatically retrying lists.
-      if(e is ApiError&&e.status==403&&mounted){await widget.session.refreshAge();}
+      // A 403 can also mean resource-specific denial. Do not auto-remount
+      // the feed in a retry loop; the toolbar offers explicit age refresh.
     }finally{if(mounted&&current==generation)setState(()=>busy=false);}
   }
   String text(dynamic v)=>v is String?v:'—';

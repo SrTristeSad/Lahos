@@ -45,12 +45,12 @@ export class IdentityService {
   return {profileId:rows[0].id,isPublic:rows[0].slot===0,ageVerified:!!rows[0].age_verified_at,subject:createHmac('sha256',subjectKey).update('social:'+account).digest('hex')};
  }
  async publicTarget(profileId:string){
-  const {rows}=await this.db.pool.query('SELECT p.id FROM profiles p JOIN accounts a ON a.id=p.account_id WHERE p.id=$1 AND p.slot=0 AND p.deleted_at IS NULL',[profileId]);
+  const {rows}=await this.db.pool.query('SELECT p.id FROM profiles p JOIN accounts a ON a.id=p.account_id WHERE p.id=$1 AND p.slot=0 AND p.deleted_at IS NULL AND a.suspended_at IS NULL',[profileId]);
   if(!rows[0]) throw new NotFoundException();
   return {profileId:rows[0].id};
  }
  async messengerTarget(profileId:string){
-  const {rows}=await this.db.pool.query('SELECT p.id,a.age_verified_at FROM profiles p JOIN accounts a ON a.id=p.account_id WHERE p.id=$1 AND p.deleted_at IS NULL',[profileId]);
+  const {rows}=await this.db.pool.query('SELECT p.id,a.age_verified_at FROM profiles p JOIN accounts a ON a.id=p.account_id WHERE p.id=$1 AND p.deleted_at IS NULL AND a.suspended_at IS NULL',[profileId]);
   if(!rows[0]) throw new NotFoundException();
   return {profileId:rows[0].id,ageVerified:!!rows[0].age_verified_at};
  }
@@ -60,6 +60,27 @@ export class IdentityService {
   if(!rows[0]) throw new NotFoundException();
   return {profileId:rows[0].id,ageVerified:!!rows[0].age_verified_at,subject:createHmac('sha256',subjectKey).update('channels:'+account).digest('hex')};
  }
+ async applyPenalty(input:{operationId:string;profileId:string;administratorId:string;action:'suspend'|'reinstate';reason:string}){
+  return this.db.tx(async c=>{
+   // Serialize same operation even if a malformed retry targets another account.
+   await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,4109002))',[input.operationId]);
+   const existing=await c.query('SELECT * FROM account_penalties WHERE operation_id=$1',[input.operationId]);
+   if(existing.rowCount){
+    const p=existing.rows[0];
+    if(p.target_profile_id!==input.profileId||p.administrator_id!==input.administratorId||p.action!==input.action||p.reason!==input.reason)throw new ConflictException('Conflicting operation');
+    return {operationId:input.operationId,suspended:p.suspended_after,appliedAt:p.created_at};
+   }
+   const target=await c.query('SELECT a.id,a.suspended_at FROM accounts a JOIN profiles p ON p.account_id=a.id WHERE p.id=$1 FOR UPDATE OF a',[input.profileId]);
+   if(!target.rowCount)throw new NotFoundException();
+   const account=target.rows[0].id,suspended=input.action==='suspend';
+   if(suspended){
+    await c.query('UPDATE accounts SET suspended_at=coalesce(suspended_at,now()) WHERE id=$1',[account]);
+    await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
+   }else await c.query('UPDATE accounts SET suspended_at=NULL WHERE id=$1',[account]);
+   const result=await c.query('INSERT INTO account_penalties(operation_id,account_id,target_profile_id,administrator_id,action,reason,suspended_after) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING created_at',[input.operationId,account,input.profileId,input.administratorId,input.action,input.reason,suspended]);
+   return {operationId:input.operationId,suspended,appliedAt:result.rows[0].created_at};
+  });
+ }
  async health(){await this.db.pool.query('SELECT 1');return {status:'ok',service:'identity'};}
  private token(auth?:string){
   const match=auth?.match(/^Bearer ([a-f0-9]{64})$/);
@@ -67,7 +88,7 @@ export class IdentityService {
   return digest(match[1]);
  }
  private async account(auth?:string):Promise<string>{
-  const {rows}=await this.db.pool.query('SELECT account_id FROM sessions WHERE token_hash=$1 AND expires_at>now()',[this.token(auth)]);
+  const {rows}=await this.db.pool.query('SELECT s.account_id FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=$1 AND s.expires_at>now() AND a.suspended_at IS NULL',[this.token(auth)]);
   if(!rows[0]) throw new UnauthorizedException();
   return rows[0].account_id;
  }
@@ -87,13 +108,18 @@ export class IdentityService {
  async login(email:string,password:string){
   const normalized=email.trim().toLowerCase();
   await this.reserveLogin(normalized);
-  const {rows}=await this.db.pool.query('SELECT id,password_hash,age_verified_at FROM accounts WHERE email=$1',[normalized]);
+  const {rows}=await this.db.pool.query('SELECT id,password_hash,age_verified_at,suspended_at FROM accounts WHERE email=$1',[normalized]);
   const user=rows[0];
   const valid=await argon2.verify(user?.password_hash ?? await this.dummyHash,password);
-  if(!user || !valid) throw new UnauthorizedException('Invalid credentials');
+  if(!user || !valid || user.suspended_at) throw new UnauthorizedException('Invalid credentials');
   const token=randomBytes(32).toString('hex');
-  await this.db.pool.query("INSERT INTO sessions VALUES($1,$2,now()+interval '24 hours')",[digest(token),user.id]);
-  return {accessToken:token,expiresIn:86400,ageVerified:!!user.age_verified_at};
+  const ageVerified=await this.db.tx(async c=>{
+   const fresh=await c.query('SELECT age_verified_at FROM accounts WHERE id=$1 AND password_hash=$2 AND suspended_at IS NULL FOR UPDATE',[user.id,user.password_hash]);
+   if(!fresh.rowCount)throw new UnauthorizedException('Invalid credentials');
+   await c.query("INSERT INTO sessions VALUES($1,$2,now()+interval '24 hours')",[digest(token),user.id]);
+   return !!fresh.rows[0].age_verified_at;
+  });
+  return {accessToken:token,expiresIn:86400,ageVerified};
  }
  async logout(auth?:string){await this.db.pool.query('DELETE FROM sessions WHERE token_hash=$1',[this.token(auth)]);}
  async profiles(auth?:string){
@@ -105,7 +131,7 @@ export class IdentityService {
   const account=await this.account(auth);
   if(!name.trim()) throw new BadRequestException('Name required');
   return this.db.tx(async c=>{
-   await c.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE',[account]);
+   if(!(await c.query('SELECT id FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account])).rowCount)throw new UnauthorizedException();
    const {rows}=await c.query('SELECT slot FROM profiles WHERE account_id=$1 AND deleted_at IS NULL',[account]);
    const slot=[1,2].find(s=>!rows.some(r=>r.slot===s));
    if(slot===undefined) throw new ConflictException('Two alternate profiles already active');
@@ -117,7 +143,7 @@ export class IdentityService {
  async removeProfile(auth:string|undefined,id:string){
   const account=await this.account(auth);
   await this.db.tx(async c=>{
-   await c.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE',[account]);
+   if(!(await c.query('SELECT id FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account])).rowCount)throw new UnauthorizedException();
    const {rows}=await c.query('SELECT slot FROM profiles WHERE id=$1 AND account_id=$2 AND deleted_at IS NULL',[id,account]);
    if(!rows[0]) throw new NotFoundException();
    if(rows[0].slot===0) throw new BadRequestException('Public profile cannot be deleted separately');
@@ -128,7 +154,7 @@ export class IdentityService {
  async preference(auth:string|undefined,id:string){
   const account=await this.account(auth);
   return this.db.tx(async c=>{
-   await c.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE',[account]);
+   if(!(await c.query('SELECT id FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account])).rowCount)throw new UnauthorizedException();
    const {rowCount}=await c.query('SELECT id FROM profiles WHERE id=$1 AND account_id=$2 AND deleted_at IS NULL',[id,account]);
    if(!rowCount) throw new NotFoundException();
    await c.query('UPDATE preferences SET interaction_profile_id=$1 WHERE account_id=$2',[id,account]);

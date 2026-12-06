@@ -1,4 +1,5 @@
 import express from 'express';
+import {installPenalties} from './penalties.mjs';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {ApiError,UUID,usernameOf,passwordOf,hashPassword,verifyPassword,newToken,tokenHash,bearer,tx,audit} from './security.mjs';
 const dto=r=>({id:r.id,username:r.username,role:r.role,disabledAt:r.disabled_at,createdAt:r.created_at});
@@ -6,7 +7,7 @@ function exact(body,keys){
  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==keys.length||keys.some(k=>!Object.hasOwn(body,k)))throw new ApiError(400,'Invalid body');
 }
 const id=v=>{if(typeof v!=='string'||!UUID.test(v))throw new ApiError(400,'Invalid identifier');return v.toLowerCase();};
-export async function createAdmin({pool}){
+export async function createAdmin({pool,identityUrl,identityKey}){
  const dummy=await hashPassword(randomBytes(32).toString('hex'));
  const app=express();app.disable('x-powered-by');
  app.use((req,res,next)=>{res.set('Cache-Control','no-store');res.set('X-Content-Type-Options','nosniff');next();});
@@ -92,6 +93,7 @@ export async function createAdmin({pool}){
   const {rows}=await pool.query('SELECT id,administrator_id,action,target_id,created_at FROM admin_audit WHERE ($1::bigint IS NULL OR id<$1) ORDER BY id DESC LIMIT 50',[after]);
   res.json({items:rows.map(row=>({id:row.id,administratorId:row.administrator_id,action:row.action,targetId:row.target_id,createdAt:row.created_at})),nextCursor:rows.length===50?rows.at(-1).id:null});
  });
+ installPenalties(app,{pool,actor,requireRole,identityUrl,identityKey});
  app.use((req,res)=>res.status(404).json({message:'Not found'}));
  app.use((err,req,res,next)=>{if(res.headersSent)return next(err);if(err instanceof ApiError)return res.status(err.status).json({message:err.message});if(err.code==='23505')return res.status(409).json({message:'Administrator already exists'});if(err.type==='entity.parse.failed')return res.status(400).json({message:'Invalid JSON'});if(err.type==='entity.too.large')return res.status(413).json({message:'Request too large'});res.status(503).json({message:'Admin unavailable'});});
  return app;

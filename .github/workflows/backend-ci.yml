@@ -43,6 +43,7 @@ jobs:
       - run: npm run build
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_initial.sql
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_login_limits.sql
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/003_account_suspensions.sql
       - run: node --test test/integration.mjs
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lahos_trust_test'
       - run: npm install
@@ -154,6 +155,10 @@ jobs:
       - run: npm install
         working-directory: services/admin
       - run: psql "$ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_initial.sql
+        working-directory: services/admin
+        env:
+          ADMIN_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_admin_test
+      - run: psql "$ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_penalty_operations.sql
         working-directory: services/admin
         env:
           ADMIN_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_admin_test

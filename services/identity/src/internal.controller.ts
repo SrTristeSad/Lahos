@@ -1,12 +1,25 @@
 import { Body, Controller, Headers, Post, HttpCode, UnauthorizedException } from '@nestjs/common';
-import { IsUUID, IsOptional } from 'class-validator';
+import { IsUUID, IsOptional, IsIn, IsString, Length } from 'class-validator';
 import { timingSafeEqual } from 'node:crypto';
 import { IdentityService } from './identity.service';
 class ResolveInput { @IsUUID() profileId!:string; }
+class PenaltyInput {
+ @IsUUID() operationId!:string;
+ @IsUUID() profileId!:string;
+ @IsUUID() administratorId!:string;
+ @IsIn(['suspend','reinstate']) action!:'suspend'|'reinstate';
+ @IsString() @Length(10,1000) reason!:string;
+}
 class SocialActorInput { @IsOptional() @IsUUID() profileId?:string; }
 @Controller('internal/v1')
 export class InternalController {
  constructor(private readonly identity:IdentityService){}
+ @Post('account-penalty') @HttpCode(200)
+ penalty(@Body() body:PenaltyInput,@Headers('x-service-key') key?:string){
+  const expected=process.env.SERVICE_KEY_ADMIN;
+  if(!expected||!/^[a-f0-9]{64}$/.test(expected)||!key||!/^[a-f0-9]{64}$/.test(key)||!timingSafeEqual(Buffer.from(key),Buffer.from(expected)))throw new UnauthorizedException();
+  return this.identity.applyPenalty({...body,operationId:body.operationId.toLowerCase(),profileId:body.profileId.toLowerCase(),administratorId:body.administratorId.toLowerCase()});
+ }
  @Post('channel-actor') @HttpCode(200)
  channelActor(@Body() body:SocialActorInput,@Headers('authorization') auth?:string,@Headers('x-service-key') key?:string){
   const expected=process.env.SERVICE_KEY_CHANNELS,subjectKey=process.env.SUBJECT_KEY;

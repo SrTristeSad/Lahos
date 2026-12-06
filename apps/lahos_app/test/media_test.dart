@@ -21,7 +21,7 @@ void main(){
   test('upload requires explicit debug opt-in and fresh server capabilities',()async{
     bool enabled=false;
     final calls=<http.Request>[];
-    final session=Session(Gateway(Uri.parse('https://example.invalid'),client:MockClient((r)async{
+    final session=Session(Gateway(Uri.parse('https://127.0.0.1'),client:MockClient((r)async{
       if(r.url.path.endsWith('/login')){return reply({'accessToken':List.filled(64,'a').join(),'expiresIn':86400});}
       if(r.url.path.endsWith('/age-verification')){return reply({'ageVerified':true,'state':'approved'});}
       if(r.url.path=='/v1/profiles'){return reply([{'id':profile,'display_name':'Fixture','slot':0,'interaction_default':true}]);}

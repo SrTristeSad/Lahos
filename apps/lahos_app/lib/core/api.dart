@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:typed_data' as typed;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'media_data.dart';
@@ -45,7 +45,7 @@ class Gateway {
     Uri.parse(const String.fromEnvironment('LAHOS_API_URL',defaultValue:'https://lahos.invalid')),
     localDebug:const bool.fromEnvironment('LAHOS_ALLOW_LOCAL_HTTP'),
   );
-  Future<dynamic> call(String method,String path,{String? token,String? profile,Json? body,Map<String,String>? query,Uint8List? binary,String? mediaKind})async{
+  Future<dynamic> call(String method,String path,{String? token,String? profile,Json? body,Map<String,String>? query,typed.Uint8List? binary,String? mediaKind})async{
     if(binary!=null&&(!kDebugMode||method!='POST'||path!='/v1/media/assets'||body!=null||mediaKind==null||!validMedia(mediaKind,binary))){throw const ApiError(400);}
     if(!path.startsWith('/v1/')||path.contains('..')||path.contains('?')||path.contains('#'))throw ArgumentError('Rota inválida');
     final req=http.Request(method,base.replace(path:path,queryParameters:query))

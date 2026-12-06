@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:typed_data' as typed;
 import 'package:flutter/foundation.dart';
 import 'api.dart';
 import 'realtime.dart';
@@ -10,6 +10,7 @@ class Session extends ChangeNotifier {
   final Gateway api;
   final Realtime realtime;
   final bool enableMediaDev;
+  bool get mediaDevelopmentAllowed=>enableMediaDev&&kDebugMode&&['localhost','127.0.0.1','10.0.2.2'].contains(api.base.host);
   MediaDraft? _mediaDraft;
   bool _pickingMedia=false;
   bool get pickingMedia=>_pickingMedia;
@@ -57,8 +58,8 @@ class Session extends ChangeNotifier {
     _timer?.cancel();_timer=Timer(Duration(seconds:seconds),()=>_clear('Sessão expirada.'));
     await refreshAge();
   }
-  Future<dynamic> auth(String method,String path,{Json? body,Map<String,String>? query,bool profile=false,Uint8List? binary,String? mediaKind})async{
-    if(binary!=null&&(!enableMediaDev||!kDebugMode||!profile)){throw const ApiError(403);}
+  Future<dynamic> auth(String method,String path,{Json? body,Map<String,String>? query,bool profile=false,typed.Uint8List? binary,String? mediaKind})async{
+    if(binary!=null&&(!mediaDevelopmentAllowed||!profile)){throw const ApiError(403);}
     if(profile&&(phase!=Phase.ready||selectedProfile==null||!_foreground))throw const ApiError(403);
     final token=_token;
     if(token==null||_expiry==null||!DateTime.now().isBefore(_expiry!)){_clear('Entre novamente.');throw const ApiError(401);}
@@ -122,9 +123,9 @@ class Session extends ChangeNotifier {
   // The Android system picker may temporarily take the app out of the
   // foreground. Keep the selection only after the same session and identity
   // have passed the resume authorization check.
-  Future<void> stageMedia(String kind,Future<Uint8List?> Function() picker)async{
+  Future<void> stageMedia(String kind,Future<typed.Uint8List?> Function() picker)async{
     final owner=selectedProfile,generation=_generation;
-    if(!enableMediaDev||!kDebugMode||!_foreground||phase!=Phase.ready||owner==null||_pickingMedia||!mediaKinds.contains(kind)){throw const ApiError(403);}
+    if(!mediaDevelopmentAllowed||!_foreground||phase!=Phase.ready||owner==null||_pickingMedia||!mediaKinds.contains(kind)){throw const ApiError(403);}
     _pickingMedia=true;_mediaDraft=null;_notify();
     try{
       final bytes=await picker();
@@ -140,9 +141,9 @@ class Session extends ChangeNotifier {
   void discardMedia(){_mediaDraft=null;_notify();}
   Future<Json> uploadMedia()async{
     final draft=mediaDraft;
-    if(draft==null||!enableMediaDev||!kDebugMode||!_foreground){throw const ApiError(403);}
+    if(draft==null||!mediaDevelopmentAllowed||!_foreground){throw const ApiError(403);}
     final capabilities=asObject(await auth('GET','/v1/media/capabilities',profile:true));
-    if(capabilities['uploadEnabled']!=true||capabilities['syntheticOnly']!=true||mediaDraft!=draft){throw const ApiError(403);}
+    if(capabilities['uploadEnabled']!=true||capabilities['syntheticOnly']!=true||capabilities['publicationEnabled']!=false||mediaDraft!=draft){throw const ApiError(403);}
     // An uncertain response must not automatically repeat the upload.
     discardMedia();
     return asObject(await auth('POST','/v1/media/assets',profile:true,binary:draft.bytes,mediaKind:draft.kind));

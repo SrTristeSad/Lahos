@@ -57,6 +57,10 @@ test('private image, video and short processing through Gateway',async()=>{
  const response=await upload(a,'photo',img);assert.equal(response.status,202);const asset=await response.json();assert.equal(asset.state,'queued');
  const own=await (await fetch(base+'/v1/media/assets',{headers:auth(a)})).json();assert.ok(own.items.some(x=>x.id===asset.id));
  const other=await (await fetch(base+'/v1/media/assets',{headers:auth(b)})).json();assert.equal(other.items.length,0);
+ const alternate=await fetch(identity+'/v1/profiles',{method:'POST',headers:{...auth(a),'content-type':'application/json'},body:JSON.stringify({displayName:'Synthetic alternate'})});assert.equal(alternate.status,201);
+ const alternateId=(await alternate.json()).id;
+ const aliasList=await (await fetch(base+'/v1/media/assets',{headers:{...auth(a),'x-profile-id':alternateId}})).json();assert.equal(aliasList.items.length,0);
+ assert.equal((await get({token:a.token,id:alternateId},asset.id)).status,404);
  assert.equal((await get(b,asset.id)).status,404);assert.equal((await get(a,asset.id,'/file')).status,404);
  await worker();
  const ready=await (await get(a,asset.id)).json();assert.equal(ready.state,'ready');assert.equal(ready.classification,'pending');assert.ok(ready.width>0);

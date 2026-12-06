@@ -1,6 +1,5 @@
-import 'dart:typed_data';
+import 'dart:typed_data' as typed;
 import 'package:file_selector/file_selector.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/media_data.dart';
@@ -10,13 +9,13 @@ import 'feed.dart' show field,dateLabel,confirm;
 const labels={'photo':'Foto','video':'Vídeo','short':'Short vertical'};
 const states={'queued':'Na fila','processing':'Processando','ready':'Processado','failed':'Falha'};
 const classifications={'pending':'Aguardando classificação','standard':'Classificação comum','restricted':'Restrito','blocked':'Bloqueado'};
-Future<Uint8List?> pickFixture(String kind)async{
+Future<typed.Uint8List?> pickFixture(String kind)async{
   final group=kind=='photo'?const XTypeGroup(label:'Imagem de teste',extensions:['jpg','jpeg','png'],mimeTypes:['image/jpeg','image/png']):const XTypeGroup(label:'Vídeo de teste',extensions:['mp4'],mimeTypes:['video/mp4']);
   final file=await openFile(acceptedTypeGroups:[group]);
   if(file==null){return null;}
   final max=mediaLimit(kind),size=await file.length();
   if(size<1||size>max){throw const ApiError(413);}
-  final bytes=BytesBuilder(copy:false);
+  final bytes=typed.BytesBuilder(copy:false);
   await for(final chunk in file.openRead()){
     if(bytes.length+chunk.length>max){throw const ApiError(413);}
     bytes.add(chunk);
@@ -36,7 +35,7 @@ class _MediaScreenState extends State<MediaScreen>{
   bool loading=false,uploading=false,serverEnabled=false,confirmed=false;
   String kind='photo';
   String? error,notice;
-  bool get dev=>kDebugMode&&widget.session.enableMediaDev&&serverEnabled;
+  bool get dev=>widget.session.mediaDevelopmentAllowed&&serverEnabled;
   @override void initState(){super.initState();load();}
   Future<void> load()async{
     if(loading){return;}

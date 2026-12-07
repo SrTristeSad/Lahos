@@ -153,15 +153,7 @@ class Session extends ChangeNotifier {
     return asList(asObject(await auth('GET','/v1/auth/sessions'))['items']);
   }
   Future<void> revokeSession(String id)async{
-    if(!_foreground||!RegExp(r'^[0-9a-fA-F-]{36}
-    final token=_token;_clear('Sessão local encerrada.');
-    if(token==null)return;
-    try{await api.call('POST','/v1/auth/logout',token:token);}
-    catch(_){if(!signedIn){notice='Sessão local encerrada; revogação no servidor não confirmada.';_notify();}}
-  }
-  @override void dispose(){realtime.dispose();_mediaDraft=null;_disposed=true;_generation++;_timer?.cancel();_token=null;api.close();super.dispose();}
-}
-).hasMatch(id)){throw const ApiError(400);}
+    if(!_foreground||!RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(id)){throw const ApiError(400);}
     await auth('DELETE','/v1/auth/sessions/$id');
   }
   Future<void> revokeOthers()async{

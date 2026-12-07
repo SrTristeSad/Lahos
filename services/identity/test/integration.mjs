@@ -230,6 +230,7 @@ test('email confirmation and recovery codes are private, single-use, limited and
   assert.equal((await call('GET','/profiles',null,token)).status,200);
   // Force expiry in the isolated fixture, never in real data.
   await db.query("UPDATE account_challenges SET expires_at=now()-interval '1 second' WHERE id=$1",[recovery.deliveryId]);
+  assert.equal((await call('POST','/auth/recovery-confirm',{email,code:recovery.code,newPassword:next})).status,400);
   assert.equal((await call('POST','/auth/recovery-request',{email})).status,202);
   const fresh=deliveries.at(-1);assert.notEqual(fresh.deliveryId,recovery.deliveryId);
   assert.equal((await call('POST','/auth/recovery-confirm',{email,code:fresh.code,newPassword:next})).status,204);
@@ -239,4 +240,17 @@ test('email confirmation and recovery codes are private, single-use, limited and
   const login=await call('POST','/auth/login',{email,password:next});
   assert.equal(login.status,200);assert.equal(login.data.ageVerified,false);
  }finally{await db.end();}
+});
+
+test('password change invalidates outstanding email confirmation challenge',async()=>{
+ const email=randomUUID()+'@example.test',password='synthetic-original-password',next='synthetic-replacement-password';
+ assert.equal((await call('POST','/auth/register',{email,password,displayName:'Invalidation fixture'})).status,201);
+ const token=(await call('POST','/auth/login',{email,password})).data.accessToken;
+ assert.equal((await call('POST','/auth/email-code',{},token)).status,202);
+ const code=deliveries.at(-1).code;
+ assert.equal((await call('PUT','/auth/password',{currentPassword:password,newPassword:next},token)).status,204);
+ const fresh=(await call('POST','/auth/login',{email,password:next})).data.accessToken;
+ assert.ok(fresh);
+ assert.equal((await call('POST','/auth/email-confirm',{code},fresh)).status,400);
+ assert.equal((await call('GET','/auth/email-status',null,fresh)).data.emailVerified,false);
 });

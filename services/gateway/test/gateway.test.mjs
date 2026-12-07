@@ -49,3 +49,21 @@ test('normal Gateway has no restricted-mode routes',async()=>{
   }
  }finally{await new Promise(r=>gateway.close(r));}
 });
+
+test('account mail remains inaccessible through the public gateway',async t=>{
+ let forwarded=0;
+ const upstream=await listen(http.createServer((req,res)=>{forwarded++;res.writeHead(200).end('{}');}),t);
+ const base=await listen(createGateway({identityUrl:upstream}),t);
+ for(const [method,path] of [
+  ['GET','/v1/auth/email-status'],
+  ['POST','/v1/auth/email-code'],
+  ['POST','/v1/auth/email-confirm'],
+  ['POST','/v1/auth/recovery-request'],
+  ['POST','/v1/auth/recovery-confirm'],
+  ['POST','/internal/v1/deliver']
+ ]){
+  const res=await fetch(base+path,{method,headers:{'authorization':'Bearer '+'a'.repeat(64),'content-type':'application/json'},...(method==='POST'?{body:'{}'}:{})});
+  assert.equal(res.status,404);await res.text();
+ }
+ assert.equal(forwarded,0);
+});

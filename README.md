@@ -43,3 +43,7 @@ Para instalar o APK de desenvolvimento no Windows, consulte o [guia de instalaç
 ### Instalação inicial assistida
 
 O [guia de servidor Linux](docs/server-local.md) agora apresenta `host-check`, `setup --confirm SHA_COMPLETO` e `admin-bootstrap`. Instalação nativa em Ubuntu 24.04, sem Docker, sem apagar bancos existentes e sem abrir portas públicas.
+
+### Lahos Mail (fundação)
+
+[Serviço independente de entrega de e-mails](services/mail/README.md), com contrato privado e transporte HTTPS opcional desligado por padrão. Ainda não integrado ao instalador, Identity ou Gateway; nenhuma recuperação real ativa.

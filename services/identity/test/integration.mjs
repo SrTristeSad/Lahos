@@ -2,10 +2,20 @@ import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import http from 'node:http';
+import {once} from 'node:events';
+import {Pool} from 'pg';
 const base='http://127.0.0.1:4191/v1';
-let child;
+let child,mail;
+const deliveries=[];
 before(async()=>{
- child=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:'4191',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),AGE_VERIFIER_KEY:'d'.repeat(64),NODE_ENV:'test',ALLOW_RESTRICTED_MODE_DEV:'true',RESTRICTED_MODE_DEV_KEY:'e'.repeat(64),SUBJECT_KEY:'b'.repeat(64)},stdio:'inherit'});
+ mail=http.createServer(async(req,res)=>{
+  const chunks=[];for await(const chunk of req)chunks.push(chunk);
+  if(req.method!=='POST'||req.url!=='/internal/v1/deliver'||req.headers['x-service-key']!=='8'.repeat(64)){res.writeHead(401).end();return;}
+  deliveries.push(JSON.parse(Buffer.concat(chunks)));res.writeHead(202).end();
+ });
+ mail.listen(4110,'127.0.0.1');await once(mail,'listening');
+ child=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:'4191',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),AGE_VERIFIER_KEY:'d'.repeat(64),NODE_ENV:'test',ACCOUNT_MAIL_ENABLED:'true',ACCOUNT_CODE_KEY:'7'.repeat(64),ACCOUNT_MAIL_KEY:'8'.repeat(64),ALLOW_RESTRICTED_MODE_DEV:'true',RESTRICTED_MODE_DEV_KEY:'e'.repeat(64),SUBJECT_KEY:'b'.repeat(64)},stdio:'inherit'});
  for(let i=0;i<100;i++){
   if(child.exitCode!==null) throw new Error('Identity exited');
   try{if((await fetch(base+'/health')).ok)return;}catch{}
@@ -13,7 +23,7 @@ before(async()=>{
  }
  throw new Error('Identity did not become ready');
 });
-after(async()=>{if(child && child.exitCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill();await exited;}});
+after(async()=>{if(child && child.exitCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill();await exited;}if(mail)await new Promise(resolve=>mail.close(resolve));});
 async function call(method,path,body,token){
  const res=await fetch(base+path,{method,headers:{...(body?{'content-type':'application/json'}:{}),...(token?{authorization:'Bearer '+token}:{})},body:body?JSON.stringify(body):undefined});
  return {status:res.status,data:res.status===204?null:await res.json()};
@@ -183,4 +193,50 @@ test('sessions are account scoped and password changes revoke every token',async
  const current=(await call('GET','/auth/sessions',null,fresh)).data.items[0];
  assert.equal((await call('DELETE','/auth/sessions/'+current.id,null,fresh)).status,204);
  assert.equal((await call('GET','/profiles',null,fresh)).status,401);
+});
+
+test('email confirmation and recovery codes are private, single-use, limited and revoke sessions',async()=>{
+ const email=randomUUID()+'@example.test',password='test-account-current-password',next='test-account-recovered-password';
+ const db=new Pool({connectionString:process.env.DATABASE_URL});
+ try{
+  assert.equal((await call('POST','/auth/register',{email,password,displayName:'Mail fixture'})).status,201);
+  const token=(await call('POST','/auth/login',{email,password})).data.accessToken;
+  assert.deepEqual((await call('GET','/auth/email-status',null,token)).data,{emailVerified:false,available:true});
+  assert.equal((await call('POST','/auth/email-code',{},null)).status,401);
+  const start=deliveries.length;
+  for(const e of [email,randomUUID()+'@example.test']){
+   const res=await call('POST','/auth/recovery-request',{email:e});
+   assert.equal(res.status,202);assert.deepEqual(res.data,{accepted:true});
+  }
+  assert.equal(deliveries.length,start);
+  const request=await call('POST','/auth/email-code',{},token);
+  assert.equal(request.status,202);assert.deepEqual(request.data,{accepted:true});
+  const fixture=deliveries.at(-1);assert.equal(fixture.to,email);assert.equal(fixture.purpose,'verify-email');assert.match(fixture.code,/^[0-9]{8}$/);
+  assert.equal((await call('POST','/auth/email-code',{},token)).status,202);
+  assert.equal(deliveries.length,start+1);
+  const stored=(await db.query('SELECT code_mac FROM account_challenges WHERE id=$1',[fixture.deliveryId])).rows[0];
+  assert.match(stored.code_mac,/^[a-f0-9]{64}$/);assert.notEqual(stored.code_mac,fixture.code);
+  const wrong=fixture.code==='00000000'?'00000001':'00000000';
+  assert.equal((await call('POST','/auth/email-confirm',{code:wrong},token)).status,400);
+  assert.equal((await call('POST','/auth/email-confirm',{code:fixture.code},token)).status,204);
+  assert.equal((await call('POST','/auth/email-confirm',{code:fixture.code},token)).status,400);
+  assert.equal((await call('GET','/auth/email-status',null,token)).data.emailVerified,true);
+  assert.equal((await call('GET','/age-verification',null,token)).data.ageVerified,false);
+  assert.equal((await call('POST','/auth/recovery-request',{email})).status,202);
+  const recovery=deliveries.at(-1);assert.equal(recovery.purpose,'recover-password');
+  const wrongRecovery=recovery.code==='00000000'?'00000001':'00000000';
+  for(let i=0;i<5;i++)assert.equal((await call('POST','/auth/recovery-confirm',{email,code:wrongRecovery,newPassword:next})).status,400);
+  assert.equal((await call('POST','/auth/recovery-confirm',{email,code:recovery.code,newPassword:next})).status,400);
+  assert.equal((await call('GET','/profiles',null,token)).status,200);
+  // Force expiry in the isolated fixture, never in real data.
+  await db.query("UPDATE account_challenges SET expires_at=now()-interval '1 second' WHERE id=$1",[recovery.deliveryId]);
+  assert.equal((await call('POST','/auth/recovery-request',{email})).status,202);
+  const fresh=deliveries.at(-1);assert.notEqual(fresh.deliveryId,recovery.deliveryId);
+  assert.equal((await call('POST','/auth/recovery-confirm',{email,code:fresh.code,newPassword:next})).status,204);
+  assert.equal((await call('GET','/profiles',null,token)).status,401);
+  assert.equal((await call('POST','/auth/recovery-confirm',{email,code:fresh.code,newPassword:next})).status,400);
+  assert.equal((await call('POST','/auth/login',{email,password})).status,401);
+  const login=await call('POST','/auth/login',{email,password:next});
+  assert.equal(login.status,200);assert.equal(login.data.ageVerified,false);
+ }finally{await db.end();}
 });

@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, UnauthorizedException, ConflictException, 
 import { Pool, PoolClient } from 'pg';
 import { randomUUID, randomBytes, createHash, createHmac } from 'node:crypto';
 import * as argon2 from 'argon2';
+import {accountMailConfig,newCode,codeMac,matches,deliverCode,Purpose} from './account-mail';
 @Injectable()
 export class Database implements OnModuleDestroy {
  readonly pool:Pool;
@@ -292,8 +293,108 @@ export class IdentityService {
     await c.query('DELETE FROM password_change_limits WHERE account_id=$1',[account]);
     // An authenticated successful change resets the previous login bucket.
     await c.query('DELETE FROM login_limits WHERE email_key=$1',[digest(result.rows[0].email)]);
+    await c.query('UPDATE account_challenges SET consumed_at=COALESCE(consumed_at,now()) WHERE account_id=$1',[account]);
    });
   }finally{this.changingPasswords--;}
+ }
+ // Account mail is a development-only contract; no public Gateway route yet.
+ private mailOperations=0;
+ private mailWindow=0;
+ private mailRequests=0;
+ private reserveMail(){
+  const now=Date.now();
+  if(now-this.mailWindow>=60000){this.mailWindow=now;this.mailRequests=0;}
+  if(this.mailOperations>=2||this.mailRequests>=30)throw new HttpException('Account mail busy',429);
+  this.mailOperations++;this.mailRequests++;
+ }
+ async emailStatus(auth?:string){
+  const account=await this.account(auth);
+  const {rows}=await this.db.pool.query('SELECT email_verified_at FROM accounts WHERE id=$1',[account]);
+  let enabled=false;
+  try{accountMailConfig();enabled=true;}catch{}
+  return {emailVerified:!!rows[0]?.email_verified_at,available:enabled};
+ }
+ private async issueCode(account:string,purpose:Purpose,auth?:string){
+  const cfg=accountMailConfig();
+  const id=randomUUID(),code=newCode();
+  const address=await this.db.tx(async c=>{
+   const {rows}=await c.query('SELECT email,email_verified_at,suspended_at FROM accounts WHERE id=$1 FOR UPDATE',[account]);
+   const user=rows[0];
+   if(!user||user.suspended_at)return null;
+   if(purpose==='verify-email'){
+    await this.lockActive(c,account,auth);
+    if(user.email_verified_at)return null;
+   }else if(!user.email_verified_at)return null;
+   // One live challenge per purpose; no replacement during its lifetime.
+   // New issues are capped independently per account and purpose.
+   const issued=await c.query("INSERT INTO account_challenges(account_id,purpose,id,code_mac,expires_at,issued) VALUES($1,$2,$3,$4,now()+interval '10 minutes',1) ON CONFLICT(account_id,purpose) DO UPDATE SET id=excluded.id,code_mac=excluded.code_mac,expires_at=excluded.expires_at,attempts=0,consumed_at=NULL,issued=CASE WHEN account_challenges.window_start<=now()-interval '1 hour' THEN 1 ELSE account_challenges.issued+1 END,window_start=CASE WHEN account_challenges.window_start<=now()-interval '1 hour' THEN now() ELSE account_challenges.window_start END WHERE account_challenges.expires_at<=now() AND (account_challenges.window_start<=now()-interval '1 hour' OR account_challenges.issued<3) RETURNING id",[account,purpose,id,codeMac(cfg.codeKey,id,purpose,code)]);
+   return issued.rowCount?user.email as string:null;
+  });
+  // Keep the challenge/cooldown even on an ambiguous delivery failure.
+  if(address)await deliverCode(cfg.mailKey,id,purpose,address,code);
+ }
+ async requestEmailCode(auth?:string){
+  accountMailConfig();
+  const account=await this.account(auth);
+  this.reserveMail();
+  try{await this.issueCode(account,'verify-email',auth);return {accepted:true};}
+  finally{this.mailOperations--;}
+ }
+ async requestRecovery(email:string){
+  accountMailConfig();
+  this.reserveMail();
+  try{
+   const {rows}=await this.db.pool.query('SELECT id FROM accounts WHERE email=$1 AND email_verified_at IS NOT NULL AND suspended_at IS NULL',[email.trim().toLowerCase()]);
+   if(rows[0])await this.issueCode(rows[0].id,'recover-password');
+   // Identical status and response for unknown, unverified, suspended and eligible.
+   // Delivery timing can differ: do not expose through Gateway in this stage.
+   return {accepted:true};
+  }finally{this.mailOperations--;}
+ }
+ private async consumeCode(c:PoolClient,account:string,purpose:Purpose,code:string,key:string){
+  const {rows}=await c.query('SELECT id,code_mac FROM account_challenges WHERE account_id=$1 AND purpose=$2 AND consumed_at IS NULL AND attempts<5 AND expires_at>now() FOR UPDATE',[account,purpose]);
+  if(!rows[0])return false;
+  const valid=matches(rows[0].code_mac,codeMac(key,rows[0].id,purpose,code));
+  // A failed attempt commits rather than being rolled back by an exception.
+  await c.query('UPDATE account_challenges SET attempts=attempts+1,consumed_at=CASE WHEN $3 THEN now() ELSE consumed_at END WHERE account_id=$1 AND purpose=$2',[account,purpose,valid]);
+  return valid;
+ }
+ async confirmEmailCode(auth:string|undefined,code:string){
+  const cfg=accountMailConfig(),account=await this.account(auth);
+  this.reserveMail();
+  try{
+   const valid=await this.db.tx(async c=>{
+    await this.lockActive(c,account,auth);
+    if(!await this.consumeCode(c,account,'verify-email',code,cfg.codeKey))return false;
+    await c.query('UPDATE accounts SET email_verified_at=now() WHERE id=$1 AND email_verified_at IS NULL',[account]);
+    return true;
+   });
+   if(!valid)throw new HttpException('Invalid or expired code',400);
+  }finally{this.mailOperations--;}
+ }
+ async recoverPassword(email:string,code:string,password:string){
+  const cfg=accountMailConfig();
+  if(password.trim().length<12)throw new BadRequestException('Invalid password');
+  this.reserveMail();
+  try{
+   const valid=await this.db.tx(async c=>{
+    // Lock account first, in the same order as password changes and suspension.
+    const {rows}=await c.query('SELECT id,email FROM accounts WHERE email=$1 AND email_verified_at IS NOT NULL AND suspended_at IS NULL FOR UPDATE',[email.trim().toLowerCase()]);
+    if(!rows[0])return false;
+    const account=rows[0].id;
+    if(!await this.consumeCode(c,account,'recover-password',code,cfg.codeKey))return false;
+    // Only a valid code reaches the expensive password hash. The bounded
+    // operation count limits concurrency; failure rolls back consumption.
+    const hash=await argon2.hash(password,{type:argon2.argon2id});
+    await c.query('UPDATE accounts SET password_hash=$1 WHERE id=$2',[hash,account]);
+    await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM password_change_limits WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM login_limits WHERE email_key=$1',[digest(rows[0].email)]);
+    await c.query('UPDATE account_challenges SET consumed_at=COALESCE(consumed_at,now()) WHERE account_id=$1',[account]);
+    return true;
+   });
+   if(!valid)throw new HttpException('Invalid or expired code',400);
+  }finally{this.mailOperations--;}
  }
  async profiles(auth?:string){
   const account=await this.account(auth);

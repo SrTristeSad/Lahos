@@ -81,3 +81,21 @@ test('database consumption is single-use and scoped; pending factor cannot authe
   assert.equal((await c.query('SELECT count(*)::int n FROM mfa_recovery_codes WHERE account_id=$1',[account])).rows[0].n,0);
  }finally{await c.query('ROLLBACK');c.release();await pool.end();}
 });
+
+test('MFA keys are disabled outside explicitly enabled isolated test mode',async()=>{
+ const {mfaKeys}=await import('../dist/mfa-config.js');
+ const names=['NODE_ENV','MFA_TEST_ENABLED','MFA_ENCRYPTION_KEY','MFA_RECOVERY_KEY'];
+ const saved=Object.fromEntries(names.map(k=>[k,process.env[k]]));
+ try{
+  Object.assign(process.env,{NODE_ENV:'production',MFA_TEST_ENABLED:'true',MFA_ENCRYPTION_KEY:'1'.repeat(64),MFA_RECOVERY_KEY:'2'.repeat(64)});
+  assert.throws(()=>mfaKeys(),e=>e.getStatus()===503);
+  process.env.NODE_ENV='test';process.env.MFA_TEST_ENABLED='false';
+  assert.throws(()=>mfaKeys(),e=>e.getStatus()===503);
+  process.env.MFA_TEST_ENABLED='true';delete process.env.MFA_RECOVERY_KEY;
+  assert.throws(()=>mfaKeys(),e=>e.getStatus()===503);
+  process.env.MFA_RECOVERY_KEY='2'.repeat(64);
+  assert.equal(mfaKeys().encryptionKey.length,32);
+ }finally{
+  for(const k of names){if(saved[k]===undefined)delete process.env[k];else process.env[k]=saved[k];}
+ }
+});

@@ -267,13 +267,17 @@ test('MFA enrollment binds session, revokes tokens, prevents password-only and r
  assert.equal(registered.status,201);
  const login=()=>call('POST','/auth/login',{email,password});
  const a=(await login()).data.accessToken,b=(await login()).data.accessToken;
+ assert.equal((await call('POST','/auth/email-code',{},a)).status,202);
+ assert.equal((await call('POST','/auth/email-confirm',{code:deliveries.at(-1).code},a)).status,204);
+ assert.equal((await call('POST','/auth/recovery-request',{email})).status,202);
+ const oldRecovery=deliveries.at(-1).code;
  assert.deepEqual((await call('GET','/auth/mfa/status',null,a)).data,{available:true,enabled:false,pending:false});
  assert.equal((await call('POST','/auth/mfa/begin',{password:'incorrect-password'},a)).status,401);
  const begun=await call('POST','/auth/mfa/begin',{password},a);
  assert.equal(begun.status,200);
  const secret=decodeFixtureBase32(new URL(begun.data.uri).searchParams.get('secret'));
  const current=counterAt(Math.floor(Date.now()/1000));
- const first=totpAtCounter(secret,current-1n);
+ const first=totpAtCounter(secret,current);
  assert.equal((await call('POST','/auth/mfa/confirm',{factorId:begun.data.factorId,code:first},b)).status,401);
  const confirmed=await call('POST','/auth/mfa/confirm',{factorId:begun.data.factorId,code:first},a);
  assert.equal(confirmed.status,200);assert.equal(confirmed.data.recoveryCodes.length,10);
@@ -283,7 +287,7 @@ test('MFA enrollment binds session, revokes tokens, prevents password-only and r
  const challenge=firstLogin.data.challenge;
  assert.equal((await call('GET','/profiles',null,challenge)).status,401);
  assert.equal((await call('POST','/auth/mfa/login',{challenge,code:first})).status,401);
- const secondCode=totpAtCounter(secret,counterAt(Math.floor(Date.now()/1000)));
+ const secondCode=totpAtCounter(secret,current+1n);
  const success=await call('POST','/auth/mfa/login',{challenge,code:secondCode});
  assert.equal(success.status,200);assert.ok(success.data.accessToken);assert.equal(success.data.ageVerified,false);
  assert.equal((await call('POST','/auth/mfa/login',{challenge,code:secondCode})).status,401);
@@ -294,4 +298,9 @@ test('MFA enrollment binds session, revokes tokens, prevents password-only and r
  assert.equal((await call('POST','/auth/mfa/login',{challenge:third,code:recovery})).status,401);
  assert.equal((await call('GET','/auth/mfa/status',null,success.data.accessToken)).data.enabled,true);
  assert.equal((await call('POST','/auth/mfa/begin',{password},success.data.accessToken)).status,409);
+ const delivered=deliveries.length;
+ assert.equal((await call('POST','/auth/recovery-request',{email})).status,202);
+ assert.equal(deliveries.length,delivered);
+ assert.equal((await call('POST','/auth/recovery-confirm',{email,code:oldRecovery,newPassword:'synthetic-reset-password'},null)).status,400);
+ assert.equal((await call('GET','/profiles',null,success.data.accessToken)).status,200);
 });

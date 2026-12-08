@@ -52,7 +52,7 @@ jobs:
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/009_mfa_foundation.sql
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/010_mfa_flow.sql
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/011_mfa_management.sql
-      - run: node --test test/integration.mjs test/mfa.test.mjs
+      - run: node --test test/integration.mjs test/mfa.test.mjs test/password-work.test.mjs
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lahos_trust_test'
       - run: npm install
         working-directory: services/trust

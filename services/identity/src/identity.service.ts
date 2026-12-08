@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, UnauthorizedException, ConflictException, 
 import { Pool, PoolClient } from 'pg';
 import { randomUUID, randomBytes, createHash, createHmac } from 'node:crypto';
 import * as argon2 from 'argon2';
+import {PasswordWork} from './password-work';
 import {mfaKeys} from './mfa-config';
 import {generateTotpSecret,sealSecret,openSecret,provisioningUri,matchingCounter,generateRecoveryCodes,recoveryMac} from './mfa-totp';
 import {consumeTotpCounter,consumeRecoveryMac} from './mfa-store';
@@ -24,7 +25,10 @@ const digest=(token:string)=>createHash('sha256').update(token).digest('hex');
 @Injectable()
 export class IdentityService {
  constructor(private readonly db:Database){}
- private readonly dummyHash=argon2.hash(randomBytes(32),{type:argon2.argon2id});
+ private readonly passwordWork=new PasswordWork();
+ private readonly dummyHash=this.passwordWork.run(()=>argon2.hash(randomBytes(32),{type:argon2.argon2id}));
+ private hashPassword(password:string){return this.passwordWork.run(()=>argon2.hash(password,{type:argon2.argon2id}));}
+ private verifyPassword(hash:string,password:string){return this.passwordWork.run(()=>argon2.verify(hash,password));}
  private async reserveLogin(email:string){
   const {rows}=await this.db.pool.query(`INSERT INTO login_limits(email_key,window_start,attempts) VALUES($1,now(),1)
   ON CONFLICT(email_key) DO UPDATE SET attempts=CASE WHEN login_limits.window_start<=now()-interval '15 minutes' THEN 1 ELSE LEAST(login_limits.attempts+1,6) END,
@@ -172,7 +176,7 @@ export class IdentityService {
     ON CONFLICT(account_id) DO UPDATE SET attempts=CASE WHEN restricted_attempts.window_start<=now()-interval '15 minutes' THEN 1 ELSE LEAST(restricted_attempts.attempts+1,6) END,
     window_start=CASE WHEN restricted_attempts.window_start<=now()-interval '15 minutes' THEN now() ELSE restricted_attempts.window_start END RETURNING attempts`,[initial.account]);
    if(rows[0].attempts>5)throw new HttpException('Too many unlock attempts',429);
-   if(!(await argon2.verify(initial.passwordHash,password)))throw new UnauthorizedException('Invalid credentials');
+   if(!(await this.verifyPassword(initial.passwordHash,password)))throw new UnauthorizedException('Invalid credentials');
    const grant='restricted_'+randomBytes(32).toString('hex');
    return await this.db.tx(async c=>{
     // Lock account before session to match age-revocation and suspension.
@@ -217,7 +221,7 @@ export class IdentityService {
  }
  async register(email:string,password:string,name:string){
   if(!name.trim()) throw new BadRequestException('Name required');
-  const hash=await argon2.hash(password,{type:argon2.argon2id});
+  const hash=await this.hashPassword(password);
   const id=randomUUID(),profile=randomUUID();
   try{
    await this.db.tx(async c=>{
@@ -240,7 +244,7 @@ export class IdentityService {
   await this.reserveLogin(normalized);
   const {rows}=await this.db.pool.query('SELECT id,password_hash,age_verified_at,suspended_at FROM accounts WHERE email=$1',[normalized]);
   const user=rows[0];
-  const valid=await argon2.verify(user?.password_hash ?? await this.dummyHash,password);
+  const valid=await this.verifyPassword(user?.password_hash ?? await this.dummyHash,password);
   if(!user || !valid || user.suspended_at) throw new UnauthorizedException('Invalid credentials');
   return this.db.tx(async c=>{
    const fresh=await c.query('SELECT age_verified_at FROM accounts WHERE id=$1 AND password_hash=$2 AND suspended_at IS NULL FOR UPDATE',[user.id,user.password_hash]);
@@ -279,7 +283,7 @@ export class IdentityService {
     return {allowed,email:rows[0].email as string,hash:rows[0].password_hash as string};
    });
    if(!initial.allowed)throw new HttpException('Too many enrollment attempts',429);
-   if(!await argon2.verify(initial.hash,password))throw new UnauthorizedException('Invalid credentials');
+   if(!await this.verifyPassword(initial.hash,password))throw new UnauthorizedException('Invalid credentials');
    const secret=generateTotpSecret(),factorId=randomUUID(),sealed=sealSecret(secret,keys.encryptionKey,account,factorId);
    return await this.db.tx(async c=>{
     await this.lockActive(c,account,auth);
@@ -328,7 +332,7 @@ export class IdentityService {
     return {allowed,email:rows[0].email as string,hash:rows[0].password_hash as string,factorId:rows[0].factor_id as string};
    });
    if(!initial.allowed)throw new HttpException('Too many factor management attempts',429);
-   if(!await argon2.verify(initial.hash,password))throw new UnauthorizedException('Invalid credentials');
+   if(!await this.verifyPassword(initial.hash,password))throw new UnauthorizedException('Invalid credentials');
    const result=await this.db.tx(async c=>{
     await this.lockActive(c,account,auth);
     if(!(await c.query('SELECT 1 FROM accounts WHERE id=$1 AND password_hash=$2',[account,initial.hash])).rowCount)return null;
@@ -466,8 +470,8 @@ export class IdentityService {
     return {attempts:rows[0].attempts,passwordHash:user.rows[0].password_hash as string};
    });
    if(initial.attempts>5)throw new HttpException('Too many password change attempts',429);
-   if(!await argon2.verify(initial.passwordHash,currentPassword))throw new HttpException('Current password incorrect',403);
-   const hash=await argon2.hash(newPassword,{type:argon2.argon2id});
+   if(!await this.verifyPassword(initial.passwordHash,currentPassword))throw new HttpException('Current password incorrect',403);
+   const hash=await this.hashPassword(newPassword);
    await this.db.tx(async c=>{
     await this.lockActive(c,account,auth);
     const result=await c.query('UPDATE accounts SET password_hash=$1 WHERE id=$2 AND password_hash=$3 RETURNING email',[hash,account,initial.passwordHash]);
@@ -571,7 +575,7 @@ export class IdentityService {
     if(!await this.consumeCode(c,account,'recover-password',code,cfg.codeKey))return false;
     // Only a valid code reaches the expensive password hash. The bounded
     // operation count limits concurrency; failure rolls back consumption.
-    const hash=await argon2.hash(password,{type:argon2.argon2id});
+    const hash=await this.hashPassword(password);
     await c.query('UPDATE accounts SET password_hash=$1 WHERE id=$2',[hash,account]);
     await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
     await c.query('DELETE FROM mfa_login_challenges WHERE account_id=$1',[account]);

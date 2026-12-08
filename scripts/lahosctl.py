@@ -35,12 +35,13 @@ RESTORE_MARKER = Path("/etc/lahos/.restore-in-progress")
 UPDATE_MARKER = Path("/etc/lahos/.update-in-progress")
 RELEASES = Path("/opt/lahos-releases")
 SERVICES = ("identity", "trust", "social", "messenger", "channels", "media",
-            "discovery", "notifications", "admin", "gateway")
-DATABASES = tuple(s for s in SERVICES if s not in ("discovery", "gateway"))
+            "discovery", "notifications", "admin", "mail", "gateway")
+DATABASES = tuple(s for s in SERVICES if s not in ("discovery", "gateway", "mail"))
 START_ORDER = ("identity", "trust", "media", "media-worker", "social", "messenger",
-               "channels", "discovery", "notifications", "admin", "gateway")
+               "channels", "discovery", "notifications", "admin", "mail", "gateway")
 PORTS = {s: 4101+i for i, s in enumerate(SERVICES[:-1])}
 PORTS["gateway"] = 4100
+PORTS["mail"] = 4110
 HEALTH = {"identity": "/v1/health"}
 HEX = re.compile(r"[a-f0-9]{64}")
 MIGRATION = re.compile(r"[0-9]{3}_[a-z0-9_]+\.sql")
@@ -148,6 +149,10 @@ def load_config():
         if path.is_symlink() or not path.is_file() or path.stat().st_uid!=0 or path.stat().st_mode & 0o077:
             raise Failure("Arquivo ausente ou inseguro: "+str(path))
         envs[s]=read_env(path)
+        if s=="mail" and (envs[s].get("MAIL_DELIVERY_ENABLED")!="false" or any(envs[s].get(k)!="" for k in ("MAIL_RELAY_URL","MAIL_RELAY_TOKEN","MAIL_SERVICE_KEY"))):
+            raise Failure("Entrega de email ainda nao habilitada na instalacao gerenciada.")
+        if s=="identity" and (envs[s].get("ACCOUNT_MAIL_ENABLED")!="false" or any(envs[s].get(k)!="" for k in ("ACCOUNT_CODE_KEY","ACCOUNT_MAIL_KEY"))):
+            raise Failure("Recuperacao de conta ainda nao habilitada na instalacao gerenciada.")
         if envs[s].get("HOST")!="127.0.0.1" or envs[s].get("PORT")!=str(PORTS[s]) or envs[s].get("NODE_ENV")!="production" or any(v!="false" for k,v in envs[s].items() if k.startswith("ALLOW_")):
             raise Failure("Configuracao fora do perfil local seguro: "+s)
     for link in LINKS:

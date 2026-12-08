@@ -31,7 +31,7 @@ Use o SHA completo revisado no comando abaixo, substituindo SHA_DO_COMMIT:
 sudo python3 scripts/lahosctl.py setup --confirm SHA_DO_COMMIT
 ```
 
-O comando exige PostgreSQL 16 já ligado, portas 4100–4109 livres, ausência de instalação/configuração, dados, unidades e bancos/papéis Lahos. Instala código rastreado, compila dependências como usuário sem privilégios, gera segredos, provisiona bancos e migrações, instala unidades. Por padrão deixa serviços parados. Acrescente --start se desejar iniciar imediatamente e checar saúde. Nunca habilita no boot sozinho. Se falhar, preserve os arquivos e siga o guia [LahosCTL](lahosctl.md); não apague bancos ou tente setup novamente sobre instalação parcial. Não há rollback destrutivo.
+O comando exige PostgreSQL 16 já ligado, portas 4100–4110 livres, ausência de instalação/configuração, dados, unidades e bancos/papéis Lahos. Instala código rastreado, compila dependências como usuário sem privilégios, gera segredos, provisiona bancos e migrações, instala unidades. Por padrão deixa serviços parados. Acrescente --start se desejar iniciar imediatamente e checar saúde. Nunca habilita no boot sozinho. Se falhar, preserve os arquivos e siga o guia [LahosCTL](lahosctl.md); não apague bancos ou tente setup novamente sobre instalação parcial. Não há rollback destrutivo.
 
 ```sh
 sudo python3 /opt/lahos/scripts/lahosctl.py admin-bootstrap owner
@@ -42,3 +42,5 @@ sudo python3 /opt/lahos/scripts/lahosctl.py status
 O bootstrap pede a senha duas vezes em terminal, sem eco, exige 16–128 caracteres e recusa se já houver administrador. Para abrir o painel no PC, use túnel SSH `ssh -N -L 4109:127.0.0.1:4109 usuario@servidor` e abra http://127.0.0.1:4109. O Gateway permanece em 4100 no loopback; use o [guia Android](android-local.md) ou o [laboratório](lab-local.md) para testes sintéticos. Não exponha portas públicas.
 
 Após validar a instalação, execute `sudo python3 /opt/lahos/scripts/lahosctl.py enable` se desejar iniciar no boot. Para métricas, use diagnose ou monitor enable. Consulte o guia LahosCTL para backup, restauração, atualizações e quarentena. Host-check é diagnóstico local, não garantia de capacidade; sugere pelo menos 4 GiB RAM e 5 GiB livres nos volumes de código e dados apenas para instalação inicial, não dimensionamento de produção. Instalação completa e bootstrap via systemd ainda precisam de validação em uma máquina física.
+
+A instalação inicial atual inclui Mail desabilitado, porta 4110 em loopback. Não é compatível com atualização automática de uma instalação anterior sem Mail; consulte o guia LahosCTL.

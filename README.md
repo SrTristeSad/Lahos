@@ -47,3 +47,5 @@ O [guia de servidor Linux](docs/server-local.md) agora apresenta `host-check`, `
 ### Lahos Mail (fundação)
 
 [Serviço independente de entrega de e-mails](services/mail/README.md), com contrato privado e transporte HTTPS opcional desligado por padrão. Ainda não integrado ao instalador, Identity ou Gateway; nenhuma recuperação real ativa.
+
+Mail integra a topologia de novas instalações gerenciadas, sem entrega, credenciais ou recuperação pública. Atualização de instalações anteriores à topologia Mail requer futuro procedimento específico. Consulte [LahosCTL](docs/lahosctl.md).

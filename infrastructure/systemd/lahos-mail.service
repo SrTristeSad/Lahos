@@ -1,0 +1,24 @@
+[Unit]
+Description=Lahos Mail Service (delivery disabled)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=lahos
+Group=lahos
+WorkingDirectory=/opt/lahos/services/mail
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/lahos/mail.env
+ExecStart=/usr/bin/node src/main.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+# No outbound delivery in the managed foundation.
+IPAddressDeny=any
+IPAddressAllow=localhost
+[Install]
+WantedBy=multi-user.target

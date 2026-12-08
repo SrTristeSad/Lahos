@@ -1,7 +1,7 @@
 import {open} from 'node:fs/promises';
 import {constants} from 'node:fs';
-const units=['identity','trust','media','media-worker','social','messenger','channels','discovery','notifications','admin','gateway'];
-const databases=units.filter(x=>!['media-worker','discovery','gateway'].includes(x)).map(x=>'lahos_'+x);
+const units=['identity','trust','media','media-worker','social','messenger','channels','discovery','notifications','admin','mail','gateway'];
+const databases=units.filter(x=>!['media-worker','discovery','gateway','mail'].includes(x)).map(x=>'lahos_'+x);
 const disks=['system','code','media','backup'];
 const queueFields={media:['queued','processing','ready','failed','blocked','restricted','pendingClassification','oldestQueuedSeconds','oldestProcessingSeconds'],messenger:['pending','due','retried','oldestSeconds'],trust:['open','escalated','oldestOpenSeconds']};
 const states=['active','inactive','failed','activating','deactivating','reloading','maintenance','unknown','refreshing'];

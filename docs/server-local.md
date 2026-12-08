@@ -43,4 +43,4 @@ O bootstrap pede a senha duas vezes em terminal, sem eco, exige 16–128 caracte
 
 Após validar a instalação, execute `sudo python3 /opt/lahos/scripts/lahosctl.py enable` se desejar iniciar no boot. Para métricas, use diagnose ou monitor enable. Consulte o guia LahosCTL para backup, restauração, atualizações e quarentena. Host-check é diagnóstico local, não garantia de capacidade; sugere pelo menos 4 GiB RAM e 5 GiB livres nos volumes de código e dados apenas para instalação inicial, não dimensionamento de produção. Instalação completa e bootstrap via systemd ainda precisam de validação em uma máquina física.
 
-A instalação inicial atual inclui Mail desabilitado, porta 4110 em loopback. Não é compatível com atualização automática de uma instalação anterior sem Mail; consulte o guia LahosCTL.
+A instalação inicial atual inclui Mail desabilitado, porta 4110 em loopback. Para instalação anterior sem Mail, use a migração offline específica upgrade-mail, documentada no guia LahosCTL; não use setup nem update comum.

@@ -450,9 +450,9 @@ def backup_all(legacy=False):
     print("Os servicos permanecem parados. Arquivos NAO criptografados.")
     return name
 
-def verify_backup(name):
+def verify_backup(name,legacy_mail=False):
     path=private_backup(name)
-    manifest=backup_tools.verify(path,SERVICES,DATABASES)
+    manifest=backup_tools.verify(path,LEGACY_SERVICES if legacy_mail else SERVICES,DATABASES)
     backup_tools.check_client_versions(manifest["postgresMajor"])
     for s in DATABASES:
         run(["pg_restore","--list",path/"databases"/(s+".dump")],capture_output=True)
@@ -824,11 +824,9 @@ def upgrade_mail(source,confirmed):
         raise Failure("Confirme o SHA completo do candidato confiavel.")
     old=release_commit()
     if old==confirmed:raise Failure("Commit ja instalado.")
-    if (ROOT/"services/mail").exists() or (CONFIG/"mail.env").exists() or (CONFIG/"mail.env").is_symlink():
-        # Standalone Mail source exists in some pre-integration releases;
-        # only the managed unit/config determines whether it is installed.
-        if (CONFIG/"mail.env").exists() or (CONFIG/"mail.env").is_symlink():
-            raise Failure("Mail ja configurado ou instalacao parcial.")
+    # Standalone source may already exist in the old release.
+    if (CONFIG/"mail.env").exists() or (CONFIG/"mail.env").is_symlink():
+        raise Failure("Mail ja configurado ou instalacao parcial.")
     if (UNITS/"lahos-mail.service").exists() or (UNITS/"lahos-mail.service").is_symlink():
         raise Failure("Unidade Mail preexistente.")
     state=run(["systemctl","show","-p","LoadState","--value","lahos-mail.service"],capture_output=True,text=True).stdout.strip()
@@ -902,7 +900,7 @@ def main():
     update=sub.add_parser("update");update.add_argument("--source",type=Path,required=True)
     mail=sub.add_parser("upgrade-mail");mail.add_argument("--source",type=Path,required=True);mail.add_argument("--confirm",required=True)
     rollback=sub.add_parser("rollback");rollback.add_argument("commit");rollback.add_argument("--confirm",required=True)
-    verify=sub.add_parser("verify-backup");verify.add_argument("name")
+    verify=sub.add_parser("verify-backup");verify.add_argument("name");verify.add_argument("--legacy-mail",action="store_true")
     restore=sub.add_parser("restore");restore.add_argument("name");restore.add_argument("--confirm",required=True)
     review=sub.add_parser("media-review");review.add_argument("--classification",choices=media_review.STATES,default="pending");review.add_argument("--limit",type=int,default=50)
     history=sub.add_parser("media-history");history.add_argument("asset")
@@ -927,7 +925,7 @@ def main():
         elif args.command=="update":update_release(args.source.resolve())
         elif args.command=="upgrade-mail":upgrade_mail(args.source.resolve(),args.confirm)
         elif args.command=="rollback":rollback_release(args.commit,args.confirm)
-        elif args.command=="verify-backup":verify_backup(args.name)
+        elif args.command=="verify-backup":verify_backup(args.name,args.legacy_mail)
         elif args.command=="restore":restore_all(args.name,args.confirm)
         elif args.command in ("media-review","media-history","media-quarantine"):media_review_action(args)
         else:{"configure":configure,"databases":databases,"migrate":migrate,"units":units}[args.command]()

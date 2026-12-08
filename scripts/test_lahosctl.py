@@ -152,6 +152,10 @@ class MailUpgradeTests(unittest.TestCase):
         legacy["identity"].pop("ACCOUNT_MAIL_ENABLED")
         legacy["gateway"]["IDENTITY_URL"]="http://127.0.0.1:9999"
         with self.assertRaises(ctl.Failure):ctl.mail_upgrade_config(legacy,root)
+    def test_verify_legacy_backup_uses_exact_old_topology(self):
+        with patch.object(ctl,"private_backup",return_value=Path("/tmp/fixture")),patch.object(ctl.backup_tools,"verify",return_value={"release":"a"*40,"postgresMajor":16}) as verify,patch.object(ctl.backup_tools,"check_client_versions"),patch.object(ctl,"run"):
+            ctl.verify_backup("fixture",True)
+            verify.assert_called_once_with(Path("/tmp/fixture"),ctl.LEGACY_SERVICES,ctl.DATABASES)
     def test_private_config_append_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as d, patch.object(ctl,"CONFIG",Path(d)):
             original=b"KEY=value\n"

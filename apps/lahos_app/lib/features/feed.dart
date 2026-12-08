@@ -30,34 +30,76 @@ class FeedScreen extends StatefulWidget{
 }
 class _FeedScreenState extends State<FeedScreen>{
   late final FeedApi api=FeedApi(widget.session);
-  final composer=TextEditingController(),blockedId=TextEditingController();
+  final composer=TextEditingController(),blockedId=TextEditingController(),scroll=ScrollController();
+  final cursors=<String>{};
   List<Json> posts=[];
   String? cursor,error,notice,detailId;
-  bool following=false,loading=false,writing=false,manageBlocks=false;
-  @override void initState(){super.initState();load();}
-  @override void dispose(){composer.dispose();blockedId.dispose();super.dispose();}
+  bool following=false,loading=false,writing=false,manageBlocks=false,invalidated=false,loaded=false,emptyPage=false,limitReached=false;
+  static const maxPages=20;
+  int pages=0;
+  @override void initState(){super.initState();scroll.addListener(nearEnd);load();}
+  @override void dispose(){scroll.removeListener(nearEnd);scroll.dispose();composer.dispose();blockedId.dispose();super.dispose();}
+  void nearEnd(){
+    // Do not spin on an empty filtered page or retry a failed request
+    // automatically. The explicit continuation button remains available.
+    if(!scroll.hasClients||detailId!=null||loading||writing||error!=null||emptyPage||cursor==null||limitReached)return;
+    if(scroll.position.extentAfter<320){load(more:true);}
+  }
+  void reset(){
+    posts=[];cursor=null;pages=0;cursors.clear();emptyPage=false;limitReached=false;loaded=false;
+  }
+  bool get canRead=>widget.session.isForeground&&widget.session.phase==Phase.ready;
   Future<void> load({bool more=false})async{
-    if(loading)return;
+    if(loading||!canRead||(more&&(cursor==null||limitReached)))return;
+    final requested=more?cursor:null,owner=widget.session.selectedProfile,mode=following;
     setState((){loading=true;error=null;});
     try{
-      final page=await api.list(following:following,cursor:more?cursor:null);
-      final rows=await namedRows(widget.session,asList(page['items']));
-      if(!mounted)return;
+      final page=await api.list(following:mode,cursor:requested);
+      final raw=asList(page['items']);
+      final next=page['nextCursor'];
+      if(raw.length>20||raw.any((row)=>!FeedApi.validId(field(row,'id'))||!FeedApi.validId(field(row,'profileId')))|| 
+         (next!=null&&(next is! String||!FeedApi.validId(next)||next==requested||(more&&cursors.contains(next))))){throw const ApiError(0);}
+      final rows=await namedRows(widget.session,raw);
+      if(!mounted||!canRead||owner!=widget.session.selectedProfile||mode!=following)return;
       setState((){
+        if(!more)reset();
         final known=posts.map((x)=>x['id']).toSet();
-        posts=more?[...posts,...rows.where((x)=>!known.contains(x['id']))]:rows;
-        cursor=page['nextCursor'] is String?page['nextCursor'] as String:null;
+        posts=[...posts,...rows.where((x)=>known.add(x['id']))];
+        cursor=next as String?;
+        if(cursor!=null)cursors.add(cursor!);
+        pages++;loaded=true;emptyPage=rows.isEmpty;
+        limitReached=pages>=maxPages&&cursor!=null;
       });
-    }catch(e){if(mounted)setState((){posts=[];cursor=null;error=errorText(e);});}
-    finally{if(mounted)setState(()=>loading=false);}
+    }catch(e){
+      if(mounted){
+        setState((){
+          // Only retain previously loaded content on a known temporary
+          // server/capacity failure of a continuation, never on permission
+          // loss, ambiguous stale-session responses or explicit refresh.
+          final temporary=e is ApiError&&(e.status==429||e.status>=500);
+          if(!more||!temporary||!canRead||owner!=widget.session.selectedProfile)reset();
+          error=errorText(e);
+        });
+      }
+    }finally{if(mounted)setState(()=>loading=false);}
   }
   Future<void> publish()async{
     if(writing||loading||composer.text.trim().isEmpty)return;
     setState((){writing=true;error=null;notice=null;});
     try{
-      await api.publish(composer.text);
-      if(!mounted)return;
-      composer.clear();setState(()=>notice='Publicação criada.');await load();
+      final created=await api.publish(composer.text);
+      if(!mounted||!canRead)return;
+      composer.clear();
+      if(!loaded||!FeedApi.validId(field(created,'id'))||field(created,'profileId')!=widget.session.selectedProfile){
+        await load();
+      }else{
+        setState((){
+          posts=[created,...posts.where((row)=>row['id']!=created['id'])];
+          if(posts.length>400){posts=posts.take(400).toList();limitReached=true;}
+          emptyPage=false;
+        });
+      }
+      if(mounted)setState(()=>notice='Publicação criada.');
     }catch(e){if(mounted)setState(()=>error='${errorText(e)} Atualize o feed antes de tentar publicar novamente.');}
     finally{if(mounted)setState(()=>writing=false);}
   }
@@ -65,23 +107,29 @@ class _FeedScreenState extends State<FeedScreen>{
     final id=blockedId.text.trim();
     if(writing||loading||!FeedApi.validId(id)){setState(()=>error='Informe um ID de perfil válido.');return;}
     if(!await confirm(context,'Desbloquear perfil','Remover o bloqueio da conta associada ao ID informado?')||!mounted)return;
-    setState((){writing=true;error=null;notice=null;});
+    setState((){writing=true;error=null;notice=null;reset();});
     try{await api.block(id,false);if(!mounted)return;blockedId.clear();setState(()=>notice='Bloqueio removido.');await load();}
     catch(e){if(mounted)setState(()=>error=errorText(e));}
     finally{if(mounted)setState(()=>writing=false);}
   }
-  @override Widget build(BuildContext context){
-    if(detailId!=null){
-      return PostDetail(key:ValueKey(detailId),session:widget.session,id:detailId!,onClose:(){
-        setState(()=>detailId=null);load();
-      });
-    }
-    return RefreshIndicator(onRefresh:()=>load(),child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
+  void openPost(String id){
+    if(loading||writing||!FeedApi.validId(id))return;
+    setState((){detailId=id;invalidated=false;});
+  }
+  void closePost(){
+    final reload=invalidated;
+    setState((){detailId=null;invalidated=false;if(reload)reset();});
+    if(reload)load();
+  }
+  Widget header(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Row(children:[Expanded(child:Text('Feed',style:Theme.of(context).textTheme.headlineSmall)),IconButton(onPressed:loading||writing?null:()=>load(),tooltip:'Atualizar feed',icon:const Icon(Icons.refresh))]),
       Text('Interagindo como ${profileLabel(widget.session,widget.session.selectedProfile??'')}'),
       if(api.publicProfile)Padding(padding:const EdgeInsets.symmetric(vertical:12),child:SegmentedButton<bool>(
         segments:const [ButtonSegment(value:false,label:Text('Todos')),ButtonSegment(value:true,label:Text('Seguindo'))],
-        selected:{following},onSelectionChanged:loading||writing?null:(v){setState((){following=v.first;posts=[];cursor=null;});load();},
+        selected:{following},onSelectionChanged:loading||writing?null:(v){
+          if(v.first==following)return;
+          setState((){following=v.first;reset();notice=null;});if(scroll.hasClients)scroll.jumpTo(0);load();
+        },
       )),
       if(api.publicProfile&&!following)Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         TextField(controller:composer,enabled:!writing,minLines:2,maxLines:5,maxLength:5000,decoration:const InputDecoration(hintText:'O que você quer compartilhar?',border:OutlineInputBorder())),
@@ -93,23 +141,42 @@ class _FeedScreenState extends State<FeedScreen>{
         TextField(controller:blockedId,maxLength:36,enabled:!writing,decoration:const InputDecoration(labelText:'ID do perfil')),
         OutlinedButton(onPressed:writing||loading?null:unblock,child:const Text('Desbloquear')),
       ]))),
-      if(error!=null)Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
-      if(notice!=null)Text(notice!),if(loading)const LinearProgressIndicator(),
-      if(!loading&&error==null&&posts.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Nenhuma publicação nesta página.')),
-      for(final post in posts)Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      if(notice!=null)Text(notice!),
+  ]);
+  Widget card(BuildContext context,Json post)=>Card(key:ValueKey(field(post,'id')),child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Row(children:[const CircleAvatar(child:Icon(Icons.person_outline)),const SizedBox(width:10),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(resolvedName(post,profileLabel(widget.session,field(post,'profileId'))),style:const TextStyle(fontWeight:FontWeight.w600)),Text(dateLabel(field(post,'createdAt')),style:Theme.of(context).textTheme.bodySmall)]))]),
         const SizedBox(height:12),Text(field(post,'text')),const SizedBox(height:8),
-        TextButton.icon(onPressed:loading||writing||!FeedApi.validId(field(post,'id'))?null:()=>setState(()=>detailId=field(post,'id')),icon:const Icon(Icons.chat_bubble_outline),label:const Text('Ver publicação e comentários')),
-      ]))),
-      if(cursor!=null)OutlinedButton(onPressed:loading||writing?null:()=>load(more:true),child:const Text('Carregar mais')),
-    ]));
+        TextButton.icon(onPressed:loading||writing?null:()=>openPost(field(post,'id')),icon:const Icon(Icons.chat_bubble_outline),label:const Text('Ver publicação e comentários')),
+  ])));
+  Widget footer(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    if(loading)const Padding(padding:EdgeInsets.all(12),child:LinearProgressIndicator()),
+    if(error!=null)Padding(padding:const EdgeInsets.all(12),child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
+    if(!loading&&error==null&&posts.isEmpty)Padding(padding:const EdgeInsets.all(16),child:Text(cursor==null?'Nenhuma publicação nesta página.':'Nenhuma publicação visível nesta página. Você pode continuar.')),
+    if(limitReached)...[
+      const Text('Limite de leitura desta sessão do feed atingido. Atualize para voltar ao início.'),
+      OutlinedButton(onPressed:loading||writing?null:()=>load(),child:const Text('Atualizar feed')),
+    ]else if(cursor!=null)
+      OutlinedButton(onPressed:loading||writing?null:()=>load(more:true),child:Text(error==null?'Carregar mais':'Tentar novamente'))
+    else if(error!=null)
+      OutlinedButton(onPressed:loading||writing?null:()=>load(),child:const Text('Tentar novamente')),
+  ]);
+  @override Widget build(BuildContext context){
+    // Keep the same scrollable mounted while a detail is open; the list
+    // is neither visible nor interactive. Do not retain across profile/tab.
+    return IndexedStack(index:detailId==null?0:1,children:[
+      RefreshIndicator(onRefresh:()=>writing?Future<void>.value():load(),child:ListView.builder(
+        controller:scroll,physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),itemCount:posts.length+2,
+        itemBuilder:(context,index)=>index==0?header(context):index==posts.length+1?footer(context):card(context,posts[index-1]),
+      )),
+      if(detailId!=null)PostDetail(key:ValueKey(detailId),session:widget.session,id:detailId!,onClose:closePost,onInvalidate:()=>invalidated=true),
+    ]);
   }
 }
 class PostDetail extends StatefulWidget{
   final Session session;
   final String id;
-  final VoidCallback onClose;
-  const PostDetail({super.key,required this.session,required this.id,required this.onClose});
+  final VoidCallback onClose,onInvalidate;
+  const PostDetail({super.key,required this.session,required this.id,required this.onClose,required this.onInvalidate});
   @override State<PostDetail> createState()=>_PostDetailState();
 }
 class _PostDetailState extends State<PostDetail>{
@@ -135,7 +202,12 @@ class _PostDetailState extends State<PostDetail>{
         comments=more?[...comments,...rows.where((x)=>!known.contains(x['id']))]:rows;
         cursor=page['nextCursor'] is String?page['nextCursor'] as String:null;
       });
-    }catch(e){if(mounted)setState((){post=null;comments=[];cursor=null;error=errorText(e);});}
+    }catch(e){if(mounted)setState((){
+      final temporary=e is ApiError&&(e.status==429||e.status>=500);
+      if(!more||!temporary){post=null;comments=[];cursor=null;}
+      if(e is ApiError&&(e.status==401||e.status==403||e.status==404)){widget.onInvalidate();}
+      error=errorText(e);
+    });}
     finally{if(mounted)setState(()=>loading=false);}
   }
   Future<void> action(Future<void> Function() fn,{String? success,bool close=false,bool clear=false,bool reload=true})async{
@@ -158,10 +230,12 @@ class _PostDetailState extends State<PostDetail>{
   }
   Future<void> block(String target)async{
     if(!await confirm(context,'Bloquear perfil','O bloqueio vale para a conta associada a esse perfil. Deseja continuar?')||!mounted)return;
+    widget.onInvalidate();
     await action(()=>api.block(target,true),close:true);
   }
   Future<void> remove({String? commentId})async{
     if(!await confirm(context,'Excluir conteúdo','Deseja retirar este conteúdo?')||!mounted)return;
+    if(commentId==null)widget.onInvalidate();
     await action(()=>commentId==null?api.removePost(widget.id):api.removeComment(commentId),close:commentId==null);
   }
   @override Widget build(BuildContext context){
@@ -183,8 +257,8 @@ class _PostDetailState extends State<PostDetail>{
             if(!own&&FeedApi.validId(author))...[
               TextButton(onPressed:disabled?null:()=>block(author),child:const Text('Bloquear')),
               if(api.publicProfile)...[
-                TextButton(onPressed:disabled?null:()=>action(()=>api.follow(author,true),success:'Perfil seguido.',reload:false),child:const Text('Seguir')),
-                TextButton(onPressed:disabled?null:()=>action(()=>api.follow(author,false),success:'Perfil não seguido.',reload:false),child:const Text('Deixar de seguir')),
+                TextButton(onPressed:disabled?null:()=>action((){widget.onInvalidate();return api.follow(author,true);},success:'Perfil seguido.',reload:false),child:const Text('Seguir')),
+                TextButton(onPressed:disabled?null:()=>action((){widget.onInvalidate();return api.follow(author,false);},success:'Perfil não seguido.',reload:false),child:const Text('Deixar de seguir')),
               ],
             ],
           ]),

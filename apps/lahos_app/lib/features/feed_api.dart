@@ -15,9 +15,9 @@ class FeedApi {
   }
   Future<Json> detail(String id)async=>asObject(await session.auth('GET',_post(id),profile:true));
   Future<Json> comments(String id,{String? cursor})async=>asObject(await session.auth('GET','${_post(id)}/comments',profile:true,query:cursor==null?null:{'cursor':_id(cursor)}));
-  Future<void> publish(String text)async{
+  Future<Json> publish(String text)async{
     if(!publicProfile)throw const ApiError(403);
-    await session.auth('POST','/v1/social/posts',profile:true,body:{'text':_text(text,5000)});
+    return asObject(await session.auth('POST','/v1/social/posts',profile:true,body:{'text':_text(text,5000)}));
   }
   Future<void> comment(String id,String text)async{
     await session.auth('POST','${_post(id)}/comments',profile:true,body:{'text':_text(text,2000)});

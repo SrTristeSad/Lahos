@@ -14,6 +14,7 @@ class Session extends ChangeNotifier {
   final bool enableMfaTest;
   bool get mfaTestAllowed=>enableMfaTest&&kDebugMode&&['localhost','127.0.0.1','10.0.2.2'].contains(api.base.host);
   String? _mfaChallenge;
+  bool _completingMfa=false;
   List<String> _recoveryCodes=const [];
   List<String> get recoveryCodes=>_recoveryCodes;
   bool get mediaDevelopmentAllowed=>enableMediaDev&&kDebugMode&&['localhost','127.0.0.1','10.0.2.2'].contains(api.base.host);
@@ -58,6 +59,7 @@ class Session extends ChangeNotifier {
     await api.call('POST','/v1/auth/register',body:{'email':email.trim(),'password':password,'displayName':name.trim()});
   }
   Future<void> login(String email,String password)async{
+    if(signedIn||phase!=Phase.signedOut||!_foreground){throw const ApiError(403);}
     final generation=++_generation;
     final data=asObject(await api.call('POST','/v1/auth/login',body:{'email':email.trim(),'password':password}));
     if(_disposed||generation!=_generation)return;
@@ -195,10 +197,13 @@ class Session extends ChangeNotifier {
   }
   Future<void> completeMfaLogin(String code)async{
     final challenge=_mfaChallenge,generation=_generation;
-    if(!mfaTestAllowed||!_foreground||phase!=Phase.mfaChallenge||challenge==null||!validMfaCode(code)){throw const ApiError(403);}
-    final data=asObject(await api.call('POST','/v1/auth/mfa/login',body:{'challenge':challenge,'code':code}));
-    if(_disposed||generation!=_generation||!_foreground){throw const ApiError(0);}
-    await _acceptLogin(data);
+    if(!mfaTestAllowed||!_foreground||phase!=Phase.mfaChallenge||challenge==null||!validMfaCode(code)||_completingMfa){throw const ApiError(403);}
+    _completingMfa=true;
+    try{
+      final data=asObject(await api.call('POST','/v1/auth/mfa/login',body:{'challenge':challenge,'code':code}));
+      if(_disposed||generation!=_generation||!_foreground){throw const ApiError(0);}
+      await _acceptLogin(data);
+    }finally{_completingMfa=false;}
   }
   // Direct test contract only; invalid factor credentials (401) do not
   // mean the ordinary session is invalid. Server checks session on every call.

@@ -15,7 +15,7 @@ READS=(
     ("feed","/v1/social/feed"),
     ("following","/v1/social/following-feed"),
     ("channels","/v1/channels"),
-    ("shorts","/v1/shorts/feed"),
+    ("media-capabilities","/v1/media/capabilities"),
     ("groups","/v1/messenger/groups"),
     ("direct","/v1/messenger/direct"),
     ("notifications","/v1/notifications"),

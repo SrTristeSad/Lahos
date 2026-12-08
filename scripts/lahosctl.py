@@ -42,6 +42,9 @@ START_ORDER = ("identity", "trust", "media", "media-worker", "social", "messenge
 PORTS = {s: 4101+i for i, s in enumerate(SERVICES[:-1])}
 PORTS["gateway"] = 4100
 PORTS["mail"] = 4110
+LEGACY_SERVICES = tuple(s for s in SERVICES if s!="mail")
+LEGACY_ORDER = tuple(s for s in START_ORDER if s!="mail")
+MAIL_IDENTITY_ADDITIONS = {"ACCOUNT_MAIL_ENABLED":"false","ACCOUNT_CODE_KEY":"","ACCOUNT_MAIL_KEY":""}
 HEALTH = {"identity": "/v1/health"}
 HEX = re.compile(r"[a-f0-9]{64}")
 MIGRATION = re.compile(r"[0-9]{3}_[a-z0-9_]+\.sql")
@@ -140,18 +143,18 @@ def configure():
         temp.rename(CONFIG)
     print("Configuracao criada em /etc/lahos (root somente).")
 
-def load_config():
+def load_config(legacy=False):
     if CONFIG.is_symlink() or not CONFIG.is_dir() or CONFIG.stat().st_uid!=0 or CONFIG.stat().st_mode & 0o077:
         raise Failure("Diretorio de configuracao deve pertencer a root, modo 0700.")
     envs={}
-    for s in SERVICES:
+    for s in (LEGACY_SERVICES if legacy else SERVICES):
         path=CONFIG/(s+".env")
         if path.is_symlink() or not path.is_file() or path.stat().st_uid!=0 or path.stat().st_mode & 0o077:
             raise Failure("Arquivo ausente ou inseguro: "+str(path))
         envs[s]=read_env(path)
         if s=="mail" and (envs[s].get("MAIL_DELIVERY_ENABLED")!="false" or any(envs[s].get(k)!="" for k in ("MAIL_RELAY_URL","MAIL_RELAY_TOKEN","MAIL_SERVICE_KEY"))):
             raise Failure("Entrega de email ainda nao habilitada na instalacao gerenciada.")
-        if s=="identity" and (envs[s].get("ACCOUNT_MAIL_ENABLED")!="false" or any(envs[s].get(k)!="" for k in ("ACCOUNT_CODE_KEY","ACCOUNT_MAIL_KEY"))):
+        if not legacy and s=="identity" and (envs[s].get("ACCOUNT_MAIL_ENABLED")!="false" or any(envs[s].get(k)!="" for k in ("ACCOUNT_CODE_KEY","ACCOUNT_MAIL_KEY"))):
             raise Failure("Recuperacao de conta ainda nao habilitada na instalacao gerenciada.")
         if envs[s].get("HOST")!="127.0.0.1" or envs[s].get("PORT")!=str(PORTS[s]) or envs[s].get("NODE_ENV")!="production" or any(v!="false" for k,v in envs[s].items() if k.startswith("ALLOW_")):
             raise Failure("Configuracao fora do perfil local seguro: "+s)
@@ -294,9 +297,9 @@ def install(source):
     build_release(source,ROOT)
     print("Codigo instalado em /opt/lahos. Execute configure, databases, migrate e units.")
 
-def units():
-    load_config()
-    for service in START_ORDER:
+def units(legacy=False):
+    load_config(legacy)
+    for service in (LEGACY_ORDER if legacy else START_ORDER):
         name=service_user(service)
         ensure_user(name)
         content=(ROOT/"infrastructure"/"systemd"/("lahos-"+service+".service")).read_text()
@@ -385,8 +388,8 @@ def private_backup(name):
                 raise Failure("Permissoes ou arquivo inseguro no backup.")
     return path
 
-def require_offline():
-    for unit in unit_names():
+def require_offline(legacy=False):
+    for unit in unit_names(LEGACY_ORDER if legacy else START_ORDER):
         state=subprocess.run(["systemctl","show","-p","ActiveState","--value",unit],capture_output=True,text=True,check=True).stdout.strip()
         if state not in ("inactive","failed"):
             raise Failure("Pare todos os servicos Lahos antes de continuar: "+unit)
@@ -407,13 +410,14 @@ def check_release_schema(envs):
         actual=db_query(s,envs[s],"SELECT filename||' '||sha256 FROM lahos_schema_migrations ORDER BY filename;").splitlines()
         if actual!=expected:raise Failure("Esquema nao corresponde ao release: "+s)
 
-def backup_all():
+def backup_all(legacy=False):
     if RESTORE_MARKER.exists() or UPDATE_MARKER.exists():raise Failure("Manutencao incompleta.")
     private_backup_root()
-    envs=load_config()
+    envs=load_config(legacy)
+    services=LEGACY_SERVICES if legacy else SERVICES
     if envs["media"].get("MEDIA_ROOT")!=str(MEDIA):raise Failure("MEDIA_ROOT fora do perfil gerenciado.")
     release=release_commit()
-    require_offline()
+    require_offline(legacy)
     check_release_schema(envs)
     major=postgres_major()
     backup_tools.check_client_versions(major)
@@ -425,7 +429,7 @@ def backup_all():
         stage.mkdir(mode=0o700)
         (stage/"config").mkdir(mode=0o700)
         (stage/"databases").mkdir(mode=0o700)
-        for service in SERVICES:
+        for service in services:
             dest=stage/"config"/(service+".env")
             shutil.copyfile(CONFIG/(service+".env"),dest)
             dest.chmod(0o600)
@@ -439,7 +443,7 @@ def backup_all():
         manifest={"format":backup_tools.FORMAT,"release":release,"createdAt":now,"postgresMajor":major,"files":backup_tools.inventory(stage)}
         (stage/"manifest.json").write_text(json.dumps(manifest,sort_keys=True,indent=2)+"\n")
         (stage/"manifest.json").chmod(0o600)
-        backup_tools.verify(stage,SERVICES,DATABASES,release)
+        backup_tools.verify(stage,services,DATABASES,release)
         if final.exists():raise Failure("Nome de backup ja existe.")
         stage.rename(final)
     print("Backup criado: "+str(final))
@@ -765,6 +769,121 @@ def admin_bootstrap(username):
         raise Failure("Bootstrap falhou. Confira banco, usuario e existencia de administrador.")
     print("Primeiro administrador criado. Painel em http://127.0.0.1:4109 via tunel SSH.")
 
+def mail_upgrade_config(old_envs,candidate):
+    """Only add the exact dormant mail configuration; preserve every old value."""
+    if set(old_envs)!=set(LEGACY_SERVICES):
+        raise Failure("Topologia de origem nao suportada.")
+    expected=make_config(candidate)
+    result={name:dict(env) for name,env in old_envs.items()}
+    if set(result["identity"]) & set(MAIL_IDENTITY_ADDITIONS):
+        raise Failure("Configuracao Mail parcial ou preexistente.")
+    result["identity"].update(MAIL_IDENTITY_ADDITIONS)
+    result["mail"]=expected["mail"]
+    if result["mail"]!={"PORT":"4110","HOST":"127.0.0.1","NODE_ENV":"production",
+                       "MAIL_DELIVERY_ENABLED":"false","MAIL_SERVICE_KEY":"",
+                       "MAIL_RELAY_URL":"","MAIL_RELAY_TOKEN":""}:
+        raise Failure("Contrato Mail inesperado no candidato.")
+    for service in SERVICES:
+        if set(result[service])!=set(expected[service]):
+            raise Failure("Alteracao de configuracao nao suportada: "+service)
+        for key,value in expected[service].items():
+            if key.endswith("_URL") and key!="DATABASE_URL" and result[service][key]!=value:
+                raise Failure("Endpoint alterado: "+service+"/"+key)
+    return result
+
+def write_upgrade_env(name,values,original=None):
+    path=CONFIG/(name+".env")
+    if original is None:
+        if path.exists() or path.is_symlink():raise Failure("Arquivo ja existente: "+name)
+    elif path.is_symlink() or path.read_bytes()!=original:
+        raise Failure("Configuracao alterada durante manutencao: "+name)
+    fd,temp=tempfile.mkstemp(prefix=".mail-upgrade-",dir=CONFIG)
+    try:
+        with os.fdopen(fd,"w") as file:
+            if original is not None:
+                file.write(original.decode("utf-8"))
+                if not original.endswith(b"\n"):file.write("\n")
+            file.write("".join(k+"="+v+"\n" for k,v in sorted(values.items())))
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(temp,0o600)
+        if original is None:
+            os.link(temp,path)
+        else:
+            os.replace(temp,path)
+        directory=os.open(CONFIG,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(directory)
+        finally:os.close(directory)
+    finally:
+        if os.path.exists(temp):os.unlink(temp)
+
+def upgrade_mail(source,confirmed):
+    if RESTORE_MARKER.exists() or UPDATE_MARKER.exists():
+        raise Failure("Manutencao incompleta; recuperacao manual necessaria.")
+    if not setup_tools.valid_commit(confirmed):
+        raise Failure("Confirme o SHA completo do candidato confiavel.")
+    old=release_commit()
+    if old==confirmed:raise Failure("Commit ja instalado.")
+    if (ROOT/"services/mail").exists() or (CONFIG/"mail.env").exists() or (CONFIG/"mail.env").is_symlink():
+        # Standalone Mail source exists in some pre-integration releases;
+        # only the managed unit/config determines whether it is installed.
+        if (CONFIG/"mail.env").exists() or (CONFIG/"mail.env").is_symlink():
+            raise Failure("Mail ja configurado ou instalacao parcial.")
+    if (UNITS/"lahos-mail.service").exists() or (UNITS/"lahos-mail.service").is_symlink():
+        raise Failure("Unidade Mail preexistente.")
+    state=run(["systemctl","show","-p","LoadState","--value","lahos-mail.service"],capture_output=True,text=True).stdout.strip()
+    if state!="not-found":raise Failure("Unidade Mail externa ou estado desconhecido.")
+    for unit in ("lahos-monitor.timer","lahos-monitor.service"):
+        state=run(["systemctl","show","-p","ActiveState","--value",unit],capture_output=True,text=True).stdout.strip()
+        if state not in ("inactive","failed"):raise Failure("Desative o monitor antes da atualizacao.")
+    # Refuse a different application listening on the new port.
+    import socket
+    with socket.socket() as sock:
+        try:sock.bind(("127.0.0.1",4110))
+        except OSError as exc:raise Failure("Porta Mail 4110 ocupada.") from exc
+    envs=load_config(legacy=True)
+    if set(p.name for p in CONFIG.iterdir())!={s+".env" for s in LEGACY_SERVICES}:
+        raise Failure("Arquivos de configuracao inesperados.")
+    original=(CONFIG/"identity.env").read_bytes()
+    require_offline(legacy=True)
+    check_release_schema(envs)
+    release_store()
+    if any((RELEASES/sha).exists() or (RELEASES/sha).is_symlink() for sha in (old,confirmed)):
+        raise Failure("Release ja arquivado.")
+    with tempfile.TemporaryDirectory(prefix=".lahos-mail-upgrade-",dir=ROOT.parent) as d:
+        candidate=Path(d)/"candidate"
+        # Pin the selected commit before invoking build, and check the result.
+        selected=run(["git","-c","safe.directory="+str(source),"-C",source,"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+        if selected!=confirmed:raise Failure("HEAD nao corresponde ao SHA confirmado.")
+        new=build_release(source,candidate)
+        if new!=confirmed:raise Failure("Candidato mudou durante compilacao.")
+        expanded=mail_upgrade_config(envs,candidate)
+        check_candidate(candidate,expanded,True)
+        # Refresh existing units with maintenance conditions before the marker.
+        units(legacy=True)
+        name=backup_all(legacy=True)
+        require_offline(legacy=True)
+        with UPDATE_MARKER.open("x") as file:
+            json.dump({"old":old,"new":new,"backup":name,"action":"upgrade-mail"},file)
+            file.flush()
+            os.fsync(file.fileno())
+        UPDATE_MARKER.chmod(0o600)
+        directory=os.open(CONFIG,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(directory)
+        finally:os.close(directory)
+        # No destructive rollback. Marker persists if any following step fails.
+        write_upgrade_env("identity",MAIL_IDENTITY_ADDITIONS,original)
+        write_upgrade_env("mail",expanded["mail"])
+        ROOT.rename(RELEASES/old)
+        candidate.rename(ROOT)
+        if release_commit()!=new:raise Failure("Identificador de release divergente.")
+        migrate()
+        check_release_schema(load_config())
+        units()
+        UPDATE_MARKER.unlink()
+        print("Topologia Mail adicionada; backup anterior: "+name)
+        print("Entrega desabilitada. Servicos parados; valide antes de iniciar.")
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="command",required=True)
@@ -781,6 +900,7 @@ def main():
     diag=sub.add_parser("diagnose");diag.add_argument("--json",action="store_true");diag.add_argument("--publish",action="store_true")
     monitor=sub.add_parser("monitor");monitor.add_argument("action",choices=("enable","disable","status","logs"))
     update=sub.add_parser("update");update.add_argument("--source",type=Path,required=True)
+    mail=sub.add_parser("upgrade-mail");mail.add_argument("--source",type=Path,required=True);mail.add_argument("--confirm",required=True)
     rollback=sub.add_parser("rollback");rollback.add_argument("commit");rollback.add_argument("--confirm",required=True)
     verify=sub.add_parser("verify-backup");verify.add_argument("name")
     restore=sub.add_parser("restore");restore.add_argument("name");restore.add_argument("--confirm",required=True)
@@ -805,6 +925,7 @@ def main():
         elif args.command=="diagnose":return diagnose(args.json,args.publish)
         elif args.command=="monitor":monitor_enable()
         elif args.command=="update":update_release(args.source.resolve())
+        elif args.command=="upgrade-mail":upgrade_mail(args.source.resolve(),args.confirm)
         elif args.command=="rollback":rollback_release(args.commit,args.confirm)
         elif args.command=="verify-backup":verify_backup(args.name)
         elif args.command=="restore":restore_all(args.name,args.confirm)

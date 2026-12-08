@@ -99,7 +99,7 @@ void main(){
     await tester.ensureVisible(send);
     expect(tester.widget<FilledButton>(send).onPressed,isNull);
     expect(api.calls,isEmpty);
-    await tester.ensureVisible(find.text('Voltar ao login'));
+    await tester.scrollUntilVisible(find.text('Voltar ao login'),120,scrollable:find.byType(Scrollable).first);
     await tester.tap(find.text('Voltar ao login'));
     await tester.pumpAndSettle();
     expect(find.text('Entrar'),findsWidgets);

@@ -135,4 +135,33 @@ class SetupTests(unittest.TestCase):
             with self.assertRaises(ctl.Failure):ctl.fresh_setup(Path("/tmp"),"b"*40)
             install.assert_not_called()
 
+class MailUpgradeTests(unittest.TestCase):
+    def test_exact_additions_and_preserved_credentials(self):
+        root=path.resolve().parents[1]
+        current=ctl.make_config(root)
+        legacy={s:dict(current[s]) for s in ctl.LEGACY_SERVICES}
+        for k in ctl.MAIL_IDENTITY_ADDITIONS:legacy["identity"].pop(k)
+        result=ctl.mail_upgrade_config(legacy,root)
+        for service,env in legacy.items():
+            for k,v in env.items():self.assertEqual(result[service][k],v)
+        self.assertEqual(result["mail"]["MAIL_DELIVERY_ENABLED"],"false")
+        self.assertEqual(result["identity"]["ACCOUNT_MAIL_ENABLED"],"false")
+        self.assertNotIn("ACCOUNT_MAIL_ENABLED",legacy["identity"])
+        legacy["identity"]["ACCOUNT_MAIL_ENABLED"]="true"
+        with self.assertRaises(ctl.Failure):ctl.mail_upgrade_config(legacy,root)
+        legacy["identity"].pop("ACCOUNT_MAIL_ENABLED")
+        legacy["gateway"]["IDENTITY_URL"]="http://127.0.0.1:9999"
+        with self.assertRaises(ctl.Failure):ctl.mail_upgrade_config(legacy,root)
+    def test_private_config_append_and_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(ctl,"CONFIG",Path(d)):
+            original=b"KEY=value\n"
+            p=Path(d)/"identity.env";p.write_bytes(original)
+            ctl.write_upgrade_env("identity",{"NEW":"false"},original)
+            self.assertEqual(p.read_bytes(),original+b"NEW=false\n")
+            self.assertEqual(p.stat().st_mode&0o777,0o600)
+            with self.assertRaises(ctl.Failure):ctl.write_upgrade_env("identity",{"NEW":"false"},original)
+            ctl.write_upgrade_env("mail",{"PORT":"4110"})
+            with self.assertRaises(ctl.Failure):ctl.write_upgrade_env("mail",{"PORT":"4111"})
+            self.assertEqual((Path(d)/"mail.env").read_text(),"PORT=4110\n")
+
 if __name__=="__main__":unittest.main()

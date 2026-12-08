@@ -35,6 +35,8 @@ class FeedApi {
     if(!publicProfile)throw const ApiError(403);
     await session.auth(enabled?'PUT':'DELETE','/v1/social/follows/${_id(id)}',profile:true);
   }
+  Future<Json> blocks({String? cursor})async=>asObject(await session.auth('GET','/v1/social/blocks',profile:true,query:cursor==null?null:{'cursor':_id(cursor)}));
+  Future<void> removeBlock(String id)async{await session.auth('DELETE','/v1/social/blocks/${_id(id)}',profile:true);}
   Future<void> block(String id,bool enabled)async{
     await session.auth('POST','/v1/social/blocks/${enabled?'add':'remove'}',profile:true,body:{'targetProfileId':_id(id)});
   }

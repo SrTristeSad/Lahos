@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../core/api.dart';
 import '../core/session.dart';
 import '../core/mfa_data.dart';
@@ -16,10 +18,11 @@ class _MfaSettingsState extends State<MfaSettings> with WidgetsBindingObserver{
   String? action,error;
   bool busy=false;
   int epoch=0;
+  Timer? enrollmentTimer;
   @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);if(widget.session.mfaTestAllowed){load();}}
-  @override void dispose(){WidgetsBinding.instance.removeObserver(this);password.dispose();code.dispose();super.dispose();}
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);enrollmentTimer?.cancel();password.dispose();code.dispose();super.dispose();}
   @override void didChangeAppLifecycleState(AppLifecycleState state){
-    if(state!=AppLifecycleState.resumed&&mounted){epoch++;password.clear();code.clear();setState((){enrollment=null;action=null;busy=false;});}
+    if(state!=AppLifecycleState.resumed&&mounted){epoch++;enrollmentTimer?.cancel();password.clear();code.clear();setState((){enrollment=null;action=null;busy=false;});}
   }
   Future<void> perform(Future<void> Function(int) task)async{
     if(busy){return;}
@@ -39,7 +42,13 @@ class _MfaSettingsState extends State<MfaSettings> with WidgetsBindingObserver{
     await perform((attempt)async{
       if(selected=='disable'){await widget.session.disableMfa(pw,old);return;}
       final pending=await widget.session.beginMfa(pw,oldCode:selected=='replace'?old:null);
-      if(mounted&&attempt==epoch){setState(()=>enrollment=pending);}
+      if(mounted&&attempt==epoch){
+        enrollmentTimer?.cancel();
+        enrollmentTimer=Timer(pending.expiresAt.difference(DateTime.now()),(){
+          if(mounted&&enrollment==pending){epoch++;code.clear();setState((){enrollment=null;action=null;busy=false;error='Configuração expirada. Inicie novamente.';});}
+        });
+        setState(()=>enrollment=pending);
+      }
     });
   }
   Future<void> finish()async{
@@ -48,7 +57,7 @@ class _MfaSettingsState extends State<MfaSettings> with WidgetsBindingObserver{
     final value=code.text;code.clear();
     await perform((_)=>widget.session.confirmMfa(pending.factorId,value,replacement:action=='replace'));
   }
-  void cancel(){password.clear();code.clear();setState((){action=null;enrollment=null;error=null;});}
+  void cancel(){enrollmentTimer?.cancel();password.clear();code.clear();setState((){action=null;enrollment=null;error=null;});}
   @override Widget build(BuildContext context){
     final available=widget.session.mfaTestAllowed&&status?['available']==true;
     final enabled=status?['enabled']==true;
@@ -80,7 +89,9 @@ class _MfaSettingsState extends State<MfaSettings> with WidgetsBindingObserver{
           TextButton(onPressed:busy?null:cancel,child:const Text('Cancelar')),
         ],
         if(available&&enrollment!=null)...[
-          const Text('Adicione manualmente a chave ao aplicativo autenticador: Lahos, TOTP, SHA1, 6 dígitos, 30 segundos.'),
+          const Text('Escaneie com o aplicativo autenticador em outro aparelho.'),
+          Center(child:MfaProvisioningQr(enrollment:enrollment!)),
+          const Text('Ou adicione manualmente: Lahos, TOTP, SHA1, 6 dígitos, 30 segundos. Mantenha o Lahos aberto durante a configuração.'),
           Text(enrollment!.secret,style:Theme.of(context).textTheme.titleMedium),
           const Text('Chave privada: não compartilhe. Validade da configuração: até dez minutos.'),
           TextField(controller:code,keyboardType:TextInputType.number,obscureText:true,autocorrect:false,enableSuggestions:false,maxLength:6,enabled:!busy,decoration:const InputDecoration(labelText:'Código do novo autenticador')),
@@ -90,6 +101,22 @@ class _MfaSettingsState extends State<MfaSettings> with WidgetsBindingObserver{
       ],
     ]);
   }
+}
+// Render the validated otpauth URI entirely on-device; no image requests,
+// network generator, clipboard or export. White quiet zone in both themes.
+class MfaProvisioningQr extends StatelessWidget{
+  final MfaEnrollment enrollment;
+  const MfaProvisioningQr({super.key,required this.enrollment});
+  @override Widget build(BuildContext context)=>LayoutBuilder(builder:(context,constraints){
+    final size=constraints.maxWidth.clamp(0.0,260.0).toDouble();
+    return QrImageView(
+      data:enrollment.provisioningUri,size:size,version:QrVersions.auto,
+      padding:const EdgeInsets.all(20),backgroundColor:Colors.white,
+      errorCorrectionLevel:QrErrorCorrectLevel.M,
+      semanticsLabel:'Código QR privado do autenticador',
+      errorStateBuilder:(_,_)=>const Center(child:Text('QR indisponível. Use a chave manual.')),
+    );
+  });
 }
 class MfaLoginScreen extends StatefulWidget{
   final Session session;

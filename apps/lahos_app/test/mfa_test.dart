@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -59,6 +60,7 @@ void main(){
       expect((await s.mfaStatus())['enabled'],isFalse);
       final pending=await s.beginMfa('fixture-password');
       expect(pending.secret,secret);expect(pending.factorId,factor);
+      expect(Uri.parse(pending.provisioningUri).queryParameters['secret'],secret);
       await s.confirmMfa(factor,'123456');
       expect(requests.last.headers['authorization'],'Bearer $token');
       expect(requests.last.headers.containsKey('x-profile-id'),isFalse);
@@ -71,6 +73,16 @@ void main(){
   test('reject malformed recovery sets and remote provisioning URIs',(){
     expect(()=>parseRecoveryCodes({'reauthenticate':true,'recoveryCodes':List.filled(10,codes.first)}),throwsA(isA<ApiError>()));
     expect(()=>MfaEnrollment.fromJson({'factorId':factor,'uri':'https://example.test/?secret=$secret','expiresIn':600}),throwsA(isA<ApiError>()));
+  });
+  testWidgets('provisioning QR uses validated local URI and white quiet zone',(tester)async{
+    final pending=MfaEnrollment.fromJson({'factorId':factor,'uri':'otpauth://totp/Lahos%3Afixture%40example.test?secret=$secret&issuer=Lahos&algorithm=SHA1&digits=6&period=30','expiresIn':600});
+    await tester.pumpWidget(MaterialApp(theme:ThemeData.dark(),home:Scaffold(body:Center(child:MfaProvisioningQr(enrollment:pending)))));
+    await tester.pumpAndSettle();
+    final qr=tester.widget<QrImageView>(find.byType(QrImageView));
+    expect(qr.backgroundColor,Colors.white);
+    expect(qr.semanticsLabel,'Código QR privado do autenticador');
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('normal MFA settings are inert and never ask for credentials',(tester)async{
     var calls=0;

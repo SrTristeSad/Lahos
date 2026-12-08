@@ -2,6 +2,7 @@
 from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
+from secure_android import secure_activity
 root=Path(__file__).resolve().parents[1]
 if not (root/"android").exists():
     subprocess.run(["flutter","create","--platforms=android","--project-name","lahos_app","--org","com.lahos","--no-pub","."],cwd=root,check=True)
@@ -25,4 +26,5 @@ def edit(path,debug):
     tree.write(path,encoding="utf-8",xml_declaration=True)
 edit(root/"android/app/src/main/AndroidManifest.xml",False)
 edit(root/"android/app/src/debug/AndroidManifest.xml",True)
-print("Android host ready. HTTP requires explicit debug flag.")
+secure_activity(root/"android/app/src/main/kotlin/com/lahos/lahos_app/MainActivity.kt")
+print("Android host ready. HTTP requires explicit debug flag; FLAG_SECURE enabled.")

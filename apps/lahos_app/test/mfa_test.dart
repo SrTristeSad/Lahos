@@ -14,7 +14,7 @@ const factor='00000000-0000-4000-8000-000000000001';
 const secret='GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 final challenge=List.filled(64,'b').join();
 final token=List.filled(64,'a').join();
-final codes=List.generate(10,(i)=>'ABCDEF00-12345678-ABCDEF12-'+i.toString().padLeft(8,'0'));
+final codes=List.generate(10,(i)=>'ABCDEF00-12345678-ABCDEF12-${i.toString().padLeft(8,'0')}');
 http.Response reply(Object data,[int status=200])=>http.Response(jsonEncode(data),status,headers:{'content-type':'application/json'});
 void main(){
   test('MFA challenge never grants access and requires explicit test configuration',()async{
@@ -49,7 +49,7 @@ void main(){
         case '/v1/auth/login':return reply({'accessToken':token,'expiresIn':86400});
         case '/v1/age-verification':return reply({'ageVerified':false,'state':'pending'});
         case '/v1/auth/mfa/status':return reply({'available':true,'enabled':false,'pending':false});
-        case '/v1/auth/mfa/begin':return reply({'factorId':factor,'uri':'otpauth://totp/Lahos%3Afixture%40example.test?secret='+secret+'&issuer=Lahos&algorithm=SHA1&digits=6&period=30','expiresIn':600});
+        case '/v1/auth/mfa/begin':return reply({'factorId':factor,'uri':'otpauth://totp/Lahos%3Afixture%40example.test?secret=$secret&issuer=Lahos&algorithm=SHA1&digits=6&period=30','expiresIn':600});
         case '/v1/auth/mfa/confirm':return reply({'recoveryCodes':codes,'reauthenticate':true});
         default:return reply({},404);
       }
@@ -60,7 +60,7 @@ void main(){
       final pending=await s.beginMfa('fixture-password');
       expect(pending.secret,secret);expect(pending.factorId,factor);
       await s.confirmMfa(factor,'123456');
-      expect(requests.last.headers['authorization'],'Bearer '+token);
+      expect(requests.last.headers['authorization'],'Bearer $token');
       expect(requests.last.headers.containsKey('x-profile-id'),isFalse);
       expect(s.phase,Phase.mfaRecovery);expect(s.signedIn,isFalse);
       expect(s.recoveryCodes,codes);
@@ -70,7 +70,7 @@ void main(){
   });
   test('reject malformed recovery sets and remote provisioning URIs',(){
     expect(()=>parseRecoveryCodes({'reauthenticate':true,'recoveryCodes':List.filled(10,codes.first)}),throwsA(isA<ApiError>()));
-    expect(()=>MfaEnrollment.fromJson({'factorId':factor,'uri':'https://example.test/?secret='+secret,'expiresIn':600}),throwsA(isA<ApiError>()));
+    expect(()=>MfaEnrollment.fromJson({'factorId':factor,'uri':'https://example.test/?secret=$secret','expiresIn':600}),throwsA(isA<ApiError>()));
   });
   testWidgets('normal MFA settings are inert and never ask for credentials',(tester)async{
     var calls=0;

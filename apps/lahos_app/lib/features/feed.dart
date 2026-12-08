@@ -30,15 +30,18 @@ class FeedScreen extends StatefulWidget{
 }
 class _FeedScreenState extends State<FeedScreen>{
   late final FeedApi api=FeedApi(widget.session);
-  final composer=TextEditingController(),blockedId=TextEditingController(),scroll=ScrollController();
+  final composer=TextEditingController(),scroll=ScrollController();
   final cursors=<String>{};
-  List<Json> posts=[];
+  List<Json> posts=[],blocks=[];
+  String? blockCursor,blockError;
+  bool blockLoading=false;
+  final blockCursors=<String>{};
   String? cursor,error,notice,detailId;
   bool following=false,loading=false,writing=false,manageBlocks=false,invalidated=false,loaded=false,emptyPage=false,limitReached=false;
   static const maxPages=20;
   int pages=0;
   @override void initState(){super.initState();scroll.addListener(nearEnd);load();}
-  @override void dispose(){scroll.removeListener(nearEnd);scroll.dispose();composer.dispose();blockedId.dispose();super.dispose();}
+  @override void dispose(){scroll.removeListener(nearEnd);scroll.dispose();composer.dispose();super.dispose();}
   void nearEnd(){
     // Do not spin on an empty filtered page or retry a failed request
     // automatically. The explicit continuation button remains available.
@@ -103,13 +106,40 @@ class _FeedScreenState extends State<FeedScreen>{
     }catch(e){if(mounted)setState(()=>error='${errorText(e)} Atualize o feed antes de tentar publicar novamente.');}
     finally{if(mounted)setState(()=>writing=false);}
   }
-  Future<void> unblock()async{
-    final id=blockedId.text.trim();
-    if(writing||loading||!FeedApi.validId(id)){setState(()=>error='Informe um ID de perfil válido.');return;}
-    if(!await confirm(context,'Desbloquear perfil','Remover o bloqueio da conta associada ao ID informado?')||!mounted)return;
-    setState((){writing=true;error=null;notice=null;reset();});
-    try{await api.block(id,false);if(!mounted)return;blockedId.clear();setState(()=>notice='Bloqueio removido.');await load();}
-    catch(e){if(mounted)setState(()=>error=errorText(e));}
+  Future<void> loadBlocks({bool more=false})async{
+    if(blockLoading||!canRead||!manageBlocks||(more&&blockCursor==null))return;
+    final owner=widget.session.selectedProfile,requested=more?blockCursor:null;
+    setState((){blockLoading=true;blockError=null;if(!more){blocks=[];blockCursor=null;blockCursors.clear();}});
+    try{
+      final page=await api.blocks(cursor:requested);
+      final rows=asList(page['items']),next=page['nextCursor'];
+      if(rows.length>20||rows.any((r)=>!FeedApi.validId(field(r,'blockId'))||(r['targetProfileId']!=null&&!FeedApi.validId(field(r,'targetProfileId')))||DateTime.tryParse(field(r,'createdAt'))==null)||
+        (next!=null&&(next is! String||!FeedApi.validId(next)||next==requested||blockCursors.contains(next))))throw const ApiError(0);
+      if(!mounted||!canRead||!manageBlocks||owner!=widget.session.selectedProfile)return;
+      setState((){
+        final known=blocks.map((r)=>r['blockId']).toSet();
+        blocks=[...blocks,...rows.where((r)=>known.add(r['blockId']))];
+        blockCursor=next as String?;
+        if(blockCursor!=null)blockCursors.add(blockCursor!);
+      });
+    }catch(e){if(mounted)setState((){
+      if(!canRead||owner!=widget.session.selectedProfile||(e is ApiError&&(e.status==401||e.status==403))){blocks=[];blockCursor=null;blockCursors.clear();}
+      blockError=errorText(e);
+    });}
+    finally{if(mounted)setState(()=>blockLoading=false);}
+  }
+  Future<void> unblock(Json row)async{
+    final id=field(row,'blockId');
+    if(writing||loading||blockLoading||!FeedApi.validId(id))return;
+    final owner=widget.session.selectedProfile;
+    if(!await confirm(context,'Desbloquear perfil','Remover o bloqueio da conta associada a este perfil?')||!mounted||!canRead||owner!=widget.session.selectedProfile||writing||blockLoading)return;
+    setState((){writing=true;blockError=null;notice=null;reset();});
+    try{
+      await api.removeBlock(id);
+      if(!mounted||!canRead||owner!=widget.session.selectedProfile)return;
+      setState((){blocks=blocks.where((r)=>r['blockId']!=id).toList();notice='Bloqueio removido.';});
+      await load();
+    }catch(e){if(mounted){setState(()=>blockError=errorText(e));await loadBlocks();}}
     finally{if(mounted)setState(()=>writing=false);}
   }
   void updatePost(Json value){
@@ -176,11 +206,25 @@ class _FeedScreenState extends State<FeedScreen>{
         TextField(controller:composer,enabled:!writing,minLines:2,maxLines:5,maxLength:5000,decoration:const InputDecoration(hintText:'O que você quer compartilhar?',border:OutlineInputBorder())),
         FilledButton(onPressed:writing||loading?null:publish,child:const Text('Publicar')),
       ]))) else if(!api.publicProfile)const Text('Perfis alternativos podem comentar e curtir. Publicações pessoais usam o perfil público.'),
-      TextButton(onPressed:writing?null:()=>setState(()=>manageBlocks=!manageBlocks),child:Text(manageBlocks?'Fechar bloqueios':'Gerenciar bloqueios')),
-      if(manageBlocks)Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(children:[
-        const Text('Para desbloquear, informe o ID exato do perfil. A API ainda não oferece uma lista de bloqueios.'),
-        TextField(controller:blockedId,maxLength:36,enabled:!writing,decoration:const InputDecoration(labelText:'ID do perfil')),
-        OutlinedButton(onPressed:writing||loading?null:unblock,child:const Text('Desbloquear')),
+      TextButton(onPressed:writing||blockLoading?null:(){
+        setState(()=>manageBlocks=!manageBlocks);
+        if(manageBlocks){loadBlocks();}else{setState((){blocks=[];blockCursor=null;blockError=null;blockCursors.clear();});}
+      },child:Text(manageBlocks?'Fechar bloqueios':'Gerenciar bloqueios')),
+      if(manageBlocks)Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        const Text('Contas bloqueadas',style:TextStyle(fontWeight:FontWeight.bold)),
+        const Text('O bloqueio vale para a conta inteira, sem revelar seus outros perfis.'),
+        if(blockLoading)const LinearProgressIndicator(),
+        if(blockError!=null)Text(blockError!),
+        if(!blockLoading&&blockError==null&&blocks.isEmpty)const Text('Nenhuma conta bloqueada.'),
+        for(final row in blocks)ListTile(
+          key:ValueKey(field(row,'blockId')),
+          leading:const Icon(Icons.block),
+          title:Text(field(row,'targetProfileId').isEmpty?'Bloqueio antigo':'Perfil ${field(row,'targetProfileId').split('-').last}'),
+          subtitle:Text(dateLabel(field(row,'createdAt'))),
+          trailing:TextButton(onPressed:writing||loading||blockLoading?null:()=>unblock(row),child:const Text('Desbloquear')),
+        ),
+        if(blockError!=null)OutlinedButton(onPressed:writing||blockLoading?null:()=>loadBlocks(),child:const Text('Atualizar bloqueios'))
+        else if(blockCursor!=null)OutlinedButton(onPressed:writing||blockLoading?null:()=>loadBlocks(more:true),child:const Text('Mais bloqueios')),
       ]))),
       if(notice!=null)Text(notice!),
   ]);

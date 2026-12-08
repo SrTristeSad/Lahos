@@ -46,7 +46,7 @@ Future<void> tapLabel(WidgetTester tester,String label)async{
   final target=find.text(label);
   if(target.evaluate().isEmpty){
     await tester.scrollUntilVisible(target,180,scrollable:find.descendant(of:find.byType(ListView).first,matching:find.byType(Scrollable)).first);
-  }else{await tester.ensureVisible(target);}
+  }else{await tester.ensureVisible(target);await tester.pumpAndSettle();}
   await tester.tap(target);await tester.pumpAndSettle();
 }
 void main(){
@@ -91,11 +91,13 @@ void main(){
     try{
       final first=find.byKey(ValueKey(postId(1)));
       final like=find.descendant(of:first,matching:find.text('0 · Curtir'));
-      await tester.ensureVisible(like);await tester.tap(like);await tester.pumpAndSettle();
+      await tester.ensureVisible(like);await tester.pumpAndSettle();await tester.tap(like);await tester.pumpAndSettle();
       expect(api.liked,isTrue);
       expect(find.descendant(of:first,matching:find.text('1 · Descurtir')),findsOneWidget);
       final menu=find.descendant(of:first,matching:find.byTooltip('Opções da publicação'));
-      await tester.ensureVisible(menu);await tester.tap(menu);await tester.pumpAndSettle();
+      await tester.ensureVisible(menu);await tester.pumpAndSettle();
+      expect(menu.hitTestable(),findsOneWidget);
+      await tester.tap(menu);await tester.pumpAndSettle();
       await tester.tap(find.text('Editar publicação'));await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField), 'Texto editado');
       await tester.tap(find.text('Salvar'));await tester.pumpAndSettle();
@@ -116,6 +118,8 @@ void main(){
       final card=find.ancestor(of:text,matching:find.byType(Card)).first;
       final button=find.descendant(of:card,matching:find.text('Ver publicação e comentários'));
       await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      expect(button.hitTestable(),findsOneWidget);
       final before=scrollable.position.pixels;
       await tester.tap(button);await tester.pumpAndSettle();
       expect(find.byType(PostDetail),findsOneWidget);

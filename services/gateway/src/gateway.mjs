@@ -35,6 +35,8 @@ const socialRoutes=[
  ['PUT',/^\/v1\/social\/posts\/[0-9a-f-]{36}(?:\/like)?$/i],
  ['DELETE',/^\/v1\/social\/posts\/[0-9a-f-]{36}(?:\/like)?$/i],
  ['DELETE',/^\/v1\/social\/comments\/[0-9a-f-]{36}$/i],
+ ['GET',/^\/v1\/social\/blocks$/],
+ ['DELETE',/^\/v1\/social\/blocks\/[0-9a-f-]{36}$/i],
  ['POST',/^\/v1\/social\/blocks\/(add|remove)$/]
 ];
 const messengerRoutes=[

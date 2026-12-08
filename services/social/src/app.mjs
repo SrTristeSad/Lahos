@@ -73,14 +73,27 @@ export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,all
   const p=rows[0];if(!p||await blocked(a,p.author_profile_id))throw new ApiError(404,'Not found');return p;
  }
  function cursor(req){return req.query.cursor===undefined?null:id(req.query.cursor);}
- async function page(a,rows){
+ // Only aggregate visible post IDs, with one bounded query per page.
+ // Counts are totals, not a list of the identities behind interactions.
+ async function postStats(a,rows){
+  if(!rows.length)return [];
+  const ids=rows.map(r=>r.id);
+  const {rows:counts}=await pool.query("SELECT p.id, (SELECT count(*)::int FROM likes l WHERE l.post_id=p.id) AS likes, EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.subject=$2) AS liked, (SELECT count(*)::int FROM comments c WHERE c.post_id=p.id AND c.deleted_at IS NULL) AS comments FROM posts p WHERE p.id=ANY($1::uuid[]) AND p.deleted_at IS NULL",[ids,a.subject]);
+  const byId=new Map(counts.map(r=>[r.id,r]));
+  return rows.filter(r=>byId.has(r.id)).map(r=>{
+   const stats=byId.get(r.id);
+   return {...dto(r),editedAt:r.edited_at??null,likes:stats.likes,liked:stats.liked,comments:stats.comments};
+  });
+ }
+ async function page(a,rows,withStats=false){
   // Bound work and fail closed if Trust is unavailable. Never serialize subjects.
   // Share only this page's checks by exact profile ID, including in-flight
   // promises. No cross-request cache and no mapping of alternate profiles.
   const checks=new Map();
   for(const row of rows)if(!checks.has(row.author_profile_id))checks.set(row.author_profile_id,blocked(a,row.author_profile_id));
   const allowed=await Promise.all(rows.map(async r=>!(await checks.get(r.author_profile_id))));
-  return {items:rows.filter((_,i)=>allowed[i]).map(dto),nextCursor:rows.length===20?rows.at(-1).id:null};
+  const visible=rows.filter((_,i)=>allowed[i]);
+  return {items:withStats?await postStats(a,visible):visible.map(dto),nextCursor:rows.length===20?rows.at(-1).id:null};
  }
  app.post('/v1/social/posts',async(req,res)=>{
   const a=await actor(req);if(!a.isPublic)throw new ApiError(403,'Personal posts require public profile');
@@ -106,17 +119,26 @@ export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,all
   const a=await actor(req),after=cursor(req);
   if(!a.isPublic)throw new ApiError(403,'Public profile required');
   const {rows}=await pool.query('SELECT p.* FROM posts p JOIN follows f ON f.target_profile_id=p.author_profile_id WHERE f.follower_profile_id=$1 AND p.deleted_at IS NULL AND ($2::uuid IS NULL OR (p.created_at,p.id)<(SELECT created_at,id FROM posts WHERE id=$2)) ORDER BY p.created_at DESC,p.id DESC LIMIT 20',[a.profileId,after]);
-  res.json(await page(a,rows));
+  res.json(await page(a,rows,true));
  });
  app.get('/v1/social/feed',async(req,res)=>{
   const a=await actor(req),after=cursor(req);
   const {rows}=await pool.query('SELECT * FROM posts WHERE deleted_at IS NULL AND ($1::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM posts WHERE id=$1)) ORDER BY created_at DESC,id DESC LIMIT 20',[after]);
-  res.json(await page(a,rows));
+  res.json(await page(a,rows,true));
  });
  app.get('/v1/social/posts/:id',async(req,res)=>{
   const a=await actor(req),p=await postFor(a,req.params.id);
-  const {rows}=await pool.query('SELECT count(*)::int AS count,coalesce(bool_or(subject=$2),false) AS liked FROM likes WHERE post_id=$1',[p.id,a.subject]);
-  res.json({...dto(p),likes:rows[0].count,liked:rows[0].liked});
+  const [item]=await postStats(a,[p]);if(!item)throw new ApiError(404,'Not found');
+  res.json(item);
+ });
+ app.put('/v1/social/posts/:id',async(req,res)=>{
+  const a=await actor(req);
+  if(!a.isPublic)throw new ApiError(403,'Personal posts require public profile');
+  const body=textBody(req.body,5000);
+  const {rows}=await pool.query("UPDATE posts SET body=$1,edited_at=CASE WHEN body<>$1 THEN now() ELSE edited_at END WHERE id=$2 AND author_subject=$3 AND author_profile_id=$4 AND deleted_at IS NULL RETURNING *",[body,id(req.params.id),a.subject,a.profileId]);
+  if(!rows[0])throw new ApiError(404,'Not found');
+  const [item]=await postStats(a,rows);if(!item)throw new ApiError(404,'Not found');
+  res.json(item);
  });
  app.delete('/v1/social/posts/:id',async(req,res)=>{
   const a=await actor(req);

@@ -202,12 +202,12 @@ class _PostDetailState extends State<PostDetail>{
         comments=more?[...comments,...rows.where((x)=>!known.contains(x['id']))]:rows;
         cursor=page['nextCursor'] is String?page['nextCursor'] as String:null;
       });
-    }catch(e){if(mounted)setState((){
+    }catch(e){if(mounted){setState((){
       final temporary=e is ApiError&&(e.status==429||e.status>=500);
       if(!more||!temporary){post=null;comments=[];cursor=null;}
       if(e is ApiError&&(e.status==401||e.status==403||e.status==404)){widget.onInvalidate();}
       error=errorText(e);
-    });}
+    });}}
     finally{if(mounted)setState(()=>loading=false);}
   }
   Future<void> action(Future<void> Function() fn,{String? success,bool close=false,bool clear=false,bool reload=true})async{

@@ -126,7 +126,7 @@ test('feed restriction checks coalesce only within a page and fail closed',async
   res.end(JSON.stringify({restricted:restriction&&input.targetProfileId===author}));
  }));
  const rows=Array.from({length:20},(_,i)=>({id:randomUUID(),author_profile_id:i===19?other:author,body:'Synthetic',created_at:'2026-01-01T00:00:00Z'}));
- const app=createSocial({pool:{query:async()=>({rows})},identityUrl,trustUrl,identityKey:'a'.repeat(64),trustKey:'b'.repeat(64)});
+ const app=createSocial({pool:{query:async(sql,params)=>({rows:sql.includes('ANY($1::uuid[])')?params[0].map(id=>({id,likes:0,liked:false,comments:0})):rows})},identityUrl,trustUrl,identityKey:'a'.repeat(64),trustKey:'b'.repeat(64)});
  const base=await listen(http.createServer(app));
  const feed=()=>call(base,'GET','/v1/social/feed',null,'a'.repeat(64),own);
  const first=await feed();assert.equal(first.status,200);assert.equal(first.data.items.length,20);assert.equal(checks,2);
@@ -135,4 +135,32 @@ test('feed restriction checks coalesce only within a page and fail closed',async
  assert.equal(second.data.items[0].profileId,other);assert.equal(second.data.nextCursor,rows.at(-1).id);assert.equal(checks,4);
  unavailable=true;
  assert.equal((await feed()).status,503);
+});
+
+test('feed aggregates account likes, active comments, and edits only from owning public profile',async()=>{
+ const a=await account(),b=await account();
+ const alias=(await call(identity,'POST','/v1/profiles',{displayName:'Alias'},a.token)).data.id;
+ const created=(await call(social,'POST','/v1/social/posts',{text:'Original'},a.token)).data;
+ const path='/v1/social/posts/'+created.id;
+ assert.equal((await call(social,'PUT',path,{text:'Not mine'},b.token)).status,404);
+ assert.equal((await call(social,'PUT',path,{text:'Wrong profile'},a.token,alias)).status,403);
+ assert.equal((await call(social,'PUT',path,{text:' '},a.token)).status,400);
+ assert.equal((await call(social,'PUT',path+'/like',null,b.token)).status,204);
+ assert.equal((await call(social,'PUT',path+'/like',null,b.token)).status,204);
+ const comment=await call(social,'POST',path+'/comments',{text:'Comment'},b.token);
+ assert.equal(comment.status,201);
+ const edited=await call(social,'PUT',path,{text:'Edited'},a.token);
+ assert.equal(edited.status,200);assert.equal(edited.data.text,'Edited');
+ assert.equal(edited.data.createdAt,created.createdAt);assert.ok(edited.data.editedAt);
+ assert.equal(edited.data.likes,1);assert.equal(edited.data.liked,false);assert.equal(edited.data.comments,1);
+ const same=await call(social,'PUT',path,{text:'Edited'},a.token);
+ assert.equal(same.data.editedAt,edited.data.editedAt);
+ const feed=await call(social,'GET','/v1/social/feed',null,b.token);
+ const item=feed.data.items.find(x=>x.id===created.id);
+ assert.equal(item.text,'Edited');assert.equal(item.likes,1);assert.equal(item.liked,true);assert.equal(item.comments,1);
+ assert.equal(Object.hasOwn(item,'author_subject'),false);
+ assert.equal((await call(social,'DELETE','/v1/social/comments/'+comment.data.id,null,b.token)).status,204);
+ assert.equal((await call(social,'GET',path,null,b.token)).data.comments,0);
+ assert.equal((await call(social,'DELETE',path,null,a.token)).status,204);
+ assert.equal((await call(social,'PUT',path,{text:'Deleted'},a.token)).status,404);
 });

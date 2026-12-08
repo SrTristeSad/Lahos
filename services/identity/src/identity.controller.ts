@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Delete, Param, Headers, Put, ParseUUIDPipe, HttpCode, BadRequestException } from '@nestjs/common';
+import { Body, Controller, Get, Post, Delete, Param, Headers, Put, ParseUUIDPipe, HttpCode, Header, BadRequestException } from '@nestjs/common';
 import { IsEmail, IsString, Length, IsUUID, IsBoolean, Matches } from 'class-validator';
 import { IdentityService } from './identity.service';
 class Credentials {
@@ -19,6 +19,17 @@ class RecoveryConfirm extends RecoveryRequest {
  @IsString() @Matches(/^[0-9]{8}$/) code!:string;
  @IsString() @Length(12,128) newPassword!:string;
 }
+class MfaBegin {
+ @IsString() @Length(12,128) password!:string;
+}
+class MfaConfirm {
+ @IsUUID() factorId!:string;
+ @IsString() @Matches(/^[0-9]{6}$/) code!:string;
+}
+class MfaLogin {
+ @IsString() @Matches(/^[a-f0-9]{64}$/) challenge!:string;
+ @IsString() @Matches(/^(?:[0-9]{6}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{8}){3})$/) code!:string;
+}
 class Registration extends Credentials {
  @IsString() @Length(1,80) displayName!: string;
 }
@@ -36,7 +47,16 @@ export class IdentityController {
  constructor(private readonly service:IdentityService){}
  @Get('health') health(){return this.service.health();}
  @Post('auth/register') register(@Body() body:Registration){return this.service.register(body.email,body.password,body.displayName);}
- @Post('auth/login') @HttpCode(200) login(@Body() body:Credentials){return this.service.login(body.email,body.password);}
+ @Post('auth/login') @HttpCode(200) @Header('Cache-Control','no-store') login(@Body() body:Credentials){return this.service.login(body.email,body.password);}
+ // Direct Identity test routes, deliberately absent from Gateway.
+ @Get('auth/mfa/status') @Header('Cache-Control','no-store')
+ mfaStatus(@Headers('authorization') auth?:string){return this.service.mfaStatus(auth);}
+ @Post('auth/mfa/begin') @HttpCode(200) @Header('Cache-Control','no-store')
+ mfaBegin(@Body() body:MfaBegin,@Headers('authorization') auth?:string){return this.service.beginMfa(auth,body.password);}
+ @Post('auth/mfa/confirm') @HttpCode(200) @Header('Cache-Control','no-store')
+ mfaConfirm(@Body() body:MfaConfirm,@Headers('authorization') auth?:string){return this.service.confirmMfa(auth,body.factorId,body.code);}
+ @Post('auth/mfa/login') @HttpCode(200) @Header('Cache-Control','no-store')
+ mfaLogin(@Body() body:MfaLogin){return this.service.completeMfa(body.challenge,body.code);}
  @Post('auth/logout') @HttpCode(204) logout(@Headers('authorization') auth?:string){return this.service.logout(auth);}
  @Get('auth/sessions') sessions(@Headers('authorization') auth?:string){return this.service.sessions(auth);}
  @Delete('auth/sessions/:id') @HttpCode(204) revokeSession(@Param('id',ParseUUIDPipe) id:string,@Headers('authorization') auth?:string){return this.service.revokeSession(auth,id);}

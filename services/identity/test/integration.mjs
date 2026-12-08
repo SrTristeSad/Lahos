@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 import http from 'node:http';
 import {once} from 'node:events';
 import {Pool} from 'pg';
+import {counterAt,totpAtCounter} from '../dist/mfa-totp.js';
 const base='http://127.0.0.1:4191/v1';
 let child,mail;
 const deliveries=[];
@@ -15,7 +16,7 @@ before(async()=>{
   deliveries.push(JSON.parse(Buffer.concat(chunks)));res.writeHead(202).end();
  });
  mail.listen(4110,'127.0.0.1');await once(mail,'listening');
- child=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:'4191',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),AGE_VERIFIER_KEY:'d'.repeat(64),NODE_ENV:'test',ACCOUNT_MAIL_ENABLED:'true',ACCOUNT_CODE_KEY:'7'.repeat(64),ACCOUNT_MAIL_KEY:'8'.repeat(64),ALLOW_RESTRICTED_MODE_DEV:'true',RESTRICTED_MODE_DEV_KEY:'e'.repeat(64),SUBJECT_KEY:'b'.repeat(64)},stdio:'inherit'});
+ child=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:'4191',HOST:'127.0.0.1',SERVICE_KEY_TRUST:'a'.repeat(64),AGE_VERIFIER_KEY:'d'.repeat(64),NODE_ENV:'test',MFA_TEST_ENABLED:'true',MFA_ENCRYPTION_KEY:'1'.repeat(64),MFA_RECOVERY_KEY:'2'.repeat(64),ACCOUNT_MAIL_ENABLED:'true',ACCOUNT_CODE_KEY:'7'.repeat(64),ACCOUNT_MAIL_KEY:'8'.repeat(64),ALLOW_RESTRICTED_MODE_DEV:'true',RESTRICTED_MODE_DEV_KEY:'e'.repeat(64),SUBJECT_KEY:'b'.repeat(64)},stdio:'inherit'});
  for(let i=0;i<100;i++){
   if(child.exitCode!==null) throw new Error('Identity exited');
   try{if((await fetch(base+'/health')).ok)return;}catch{}
@@ -253,4 +254,44 @@ test('password change invalidates outstanding email confirmation challenge',asyn
  assert.ok(fresh);
  assert.equal((await call('POST','/auth/email-confirm',{code},fresh)).status,400);
  assert.equal((await call('GET','/auth/email-status',null,fresh)).data.emailVerified,false);
+});
+
+function decodeFixtureBase32(encoded){
+ const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';let value=0,bits=0;const bytes=[];
+ for(const char of encoded){value=(value<<5)|alphabet.indexOf(char);bits+=5;if(bits>=8){bits-=8;bytes.push((value>>>bits)&255);}}
+ return Buffer.from(bytes);
+}
+test('MFA enrollment binds session, revokes tokens, prevents password-only and replay; recovery codes single-use',async()=>{
+ const email=randomUUID()+'@example.test',password='synthetic-mfa-password-123';
+ const registered=await call('POST','/auth/register',{email,password,displayName:'MFA fixture'});
+ assert.equal(registered.status,201);
+ const login=()=>call('POST','/auth/login',{email,password});
+ const a=(await login()).data.accessToken,b=(await login()).data.accessToken;
+ assert.deepEqual((await call('GET','/auth/mfa/status',null,a)).data,{available:true,enabled:false,pending:false});
+ assert.equal((await call('POST','/auth/mfa/begin',{password:'incorrect-password'},a)).status,401);
+ const begun=await call('POST','/auth/mfa/begin',{password},a);
+ assert.equal(begun.status,200);
+ const secret=decodeFixtureBase32(new URL(begun.data.uri).searchParams.get('secret'));
+ const current=counterAt(Math.floor(Date.now()/1000));
+ const first=totpAtCounter(secret,current-1n);
+ assert.equal((await call('POST','/auth/mfa/confirm',{factorId:begun.data.factorId,code:first},b)).status,401);
+ const confirmed=await call('POST','/auth/mfa/confirm',{factorId:begun.data.factorId,code:first},a);
+ assert.equal(confirmed.status,200);assert.equal(confirmed.data.recoveryCodes.length,10);
+ for(const token of [a,b])assert.equal((await call('GET','/profiles',null,token)).status,401);
+ const firstLogin=await login();
+ assert.equal(firstLogin.status,200);assert.equal(firstLogin.data.mfaRequired,true);assert.equal(firstLogin.data.accessToken,undefined);
+ const challenge=firstLogin.data.challenge;
+ assert.equal((await call('GET','/profiles',null,challenge)).status,401);
+ assert.equal((await call('POST','/auth/mfa/login',{challenge,code:first})).status,401);
+ const secondCode=totpAtCounter(secret,counterAt(Math.floor(Date.now()/1000)));
+ const success=await call('POST','/auth/mfa/login',{challenge,code:secondCode});
+ assert.equal(success.status,200);assert.ok(success.data.accessToken);assert.equal(success.data.ageVerified,false);
+ assert.equal((await call('POST','/auth/mfa/login',{challenge,code:secondCode})).status,401);
+ const again=(await login()).data.challenge;
+ const recovery=confirmed.data.recoveryCodes[0];
+ assert.equal((await call('POST','/auth/mfa/login',{challenge:again,code:recovery})).status,200);
+ const third=(await login()).data.challenge;
+ assert.equal((await call('POST','/auth/mfa/login',{challenge:third,code:recovery})).status,401);
+ assert.equal((await call('GET','/auth/mfa/status',null,success.data.accessToken)).data.enabled,true);
+ assert.equal((await call('POST','/auth/mfa/begin',{password},success.data.accessToken)).status,409);
 });

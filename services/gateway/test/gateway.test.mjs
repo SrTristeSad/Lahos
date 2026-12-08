@@ -67,3 +67,14 @@ test('account mail remains inaccessible through the public gateway',async t=>{
  }
  assert.equal(forwarded,0);
 });
+
+test('MFA enrollment and completion remain private',async t=>{
+ let forwarded=0;
+ const upstream=await listen(http.createServer((req,res)=>{forwarded++;res.end('{}');}),t);
+ const base=await listen(createGateway({identityUrl:upstream}),t);
+ for(const [method,path] of [['GET','status'],['POST','begin'],['POST','confirm'],['POST','login']]){
+  const response=await fetch(base+'/v1/auth/mfa/'+path,{method,headers:{'content-type':'application/json'},...(method==='POST'?{body:'{}'}:{})});
+  assert.equal(response.status,404);await response.text();
+ }
+ assert.equal(forwarded,0);
+});

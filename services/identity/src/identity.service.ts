@@ -2,6 +2,9 @@ import { Injectable, OnModuleDestroy, UnauthorizedException, ConflictException, 
 import { Pool, PoolClient } from 'pg';
 import { randomUUID, randomBytes, createHash, createHmac } from 'node:crypto';
 import * as argon2 from 'argon2';
+import {mfaKeys} from './mfa-config';
+import {generateTotpSecret,sealSecret,openSecret,provisioningUri,matchingCounter,generateRecoveryCodes,recoveryMac} from './mfa-totp';
+import {consumeTotpCounter,consumeRecoveryMac} from './mfa-store';
 import {accountMailConfig,newCode,codeMac,matches,deliverCode,Purpose} from './account-mail';
 @Injectable()
 export class Database implements OnModuleDestroy {
@@ -84,6 +87,8 @@ export class IdentityService {
    if(suspended){
     await c.query('UPDATE accounts SET suspended_at=coalesce(suspended_at,now()) WHERE id=$1',[account]);
     await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM mfa_login_challenges WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM mfa_totp_factors WHERE account_id=$1 AND enabled_at IS NULL',[account]);
    }else await c.query('UPDATE accounts SET suspended_at=NULL WHERE id=$1',[account]);
    const result=await c.query('INSERT INTO account_penalties(operation_id,account_id,target_profile_id,administrator_id,action,reason,suspended_after) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING created_at',[input.operationId,account,input.profileId,input.administratorId,input.action,input.reason,suspended]);
    return {operationId:input.operationId,suspended,appliedAt:result.rows[0].created_at};
@@ -107,7 +112,7 @@ export class IdentityService {
   const account=await this.account(auth);
   return this.db.tx(async c=>{
    const fresh=await c.query('SELECT id,age_verified_at FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account]);
-   if(!fresh.rowCount||!(await c.query('SELECT 1 FROM sessions WHERE account_id=$1 AND token_hash=$2 AND expires_at>now()',[account,this.token(auth)])).rowCount)throw new UnauthorizedException();
+   if(!fresh.rowCount||!(await c.query('SELECT 1 FROM sessions WHERE account_id=$1 AND token_hash=$2 AND expires_at>now() FOR UPDATE',[account,this.token(auth)])).rowCount)throw new UnauthorizedException();
    await c.query("UPDATE age_verification_requests SET state='expired' WHERE account_id=$1 AND state='pending' AND expires_at<=now()",[account]);
    const active=await c.query("SELECT * FROM age_verification_requests WHERE account_id=$1 AND state IN ('pending','approved')",[account]);
    if(active.rowCount)return this.ageDto(active.rows[0],!!fresh.rows[0].age_verified_at);
@@ -137,6 +142,8 @@ export class IdentityService {
     await c.query("UPDATE age_verification_requests SET state='revoked',revoked_at=now() WHERE id=$1",[row.id]);
     await c.query('UPDATE accounts SET age_verified_at=NULL WHERE id=$1',[account]);
     await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM mfa_login_challenges WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM mfa_totp_factors WHERE account_id=$1 AND enabled_at IS NULL',[account]);
    }else{
     if(row.state!=='pending'||!row.current_request||locked.rows[0].suspended_at)throw new ConflictException('Verification request unavailable');
     await c.query('UPDATE age_verification_requests SET state=$2,decided_at=now() WHERE id=$1',[row.id,input.decision]);
@@ -221,6 +228,13 @@ export class IdentityService {
   }catch(e){if((e as {code?:string}).code==='23505') throw new ConflictException('Registration unavailable');throw e;}
   return {profileId:profile,ageVerified:false};
  }
+ private async issueSession(c:PoolClient,account:string,ageVerified:boolean){
+  const token=randomBytes(32).toString('hex');
+  await c.query('DELETE FROM sessions WHERE account_id=$1 AND expires_at<=now()',[account]);
+  await c.query('DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM sessions WHERE account_id=$1 ORDER BY expires_at DESC,id DESC OFFSET 19)',[account]);
+  await c.query("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES($1,$2,now()+interval '24 hours')",[digest(token),account]);
+  return {accessToken:token,expiresIn:86400,ageVerified};
+ }
  async login(email:string,password:string){
   const normalized=email.trim().toLowerCase();
   await this.reserveLogin(normalized);
@@ -228,17 +242,105 @@ export class IdentityService {
   const user=rows[0];
   const valid=await argon2.verify(user?.password_hash ?? await this.dummyHash,password);
   if(!user || !valid || user.suspended_at) throw new UnauthorizedException('Invalid credentials');
-  const token=randomBytes(32).toString('hex');
-  const ageVerified=await this.db.tx(async c=>{
+  return this.db.tx(async c=>{
    const fresh=await c.query('SELECT age_verified_at FROM accounts WHERE id=$1 AND password_hash=$2 AND suspended_at IS NULL FOR UPDATE',[user.id,user.password_hash]);
    if(!fresh.rowCount)throw new UnauthorizedException('Invalid credentials');
-   await c.query('DELETE FROM sessions WHERE account_id=$1 AND expires_at<=now()',[user.id]);
-   // Keep the newest 19 existing sessions plus the newly issued one.
-   await c.query('DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM sessions WHERE account_id=$1 ORDER BY expires_at DESC,id DESC OFFSET 19)',[user.id]);
-   await c.query("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES($1,$2,now()+interval '24 hours')",[digest(token),user.id]);
-   return !!fresh.rows[0].age_verified_at;
+   const factor=await c.query('SELECT factor_id FROM mfa_totp_factors WHERE account_id=$1 AND enabled_at IS NOT NULL',[user.id]);
+   if(factor.rowCount){
+    mfaKeys(); // Fail closed even if test configuration is removed.
+    const challenge=randomBytes(32).toString('hex');
+    await c.query("INSERT INTO mfa_login_challenges(account_id,factor_id,challenge_hash,expires_at) VALUES($1,$2,$3,now()+interval '5 minutes') ON CONFLICT(account_id) DO UPDATE SET factor_id=excluded.factor_id,challenge_hash=excluded.challenge_hash,expires_at=excluded.expires_at",[user.id,factor.rows[0].factor_id,digest(challenge)]);
+    return {mfaRequired:true,challenge,expiresIn:300};
+   }
+   return this.issueSession(c,user.id,!!fresh.rows[0].age_verified_at);
   });
-  return {accessToken:token,expiresIn:86400,ageVerified};
+ }
+ private async mfaAttempt(c:PoolClient,account:string,purpose:'enroll'|'login'){
+  const {rows}=await c.query("INSERT INTO mfa_attempts(account_id,purpose,window_start,attempts) VALUES($1,$2,now(),1) ON CONFLICT(account_id,purpose) DO UPDATE SET attempts=CASE WHEN mfa_attempts.window_start<=now()-interval '15 minutes' THEN 1 ELSE LEAST(mfa_attempts.attempts+1,6) END,window_start=CASE WHEN mfa_attempts.window_start<=now()-interval '15 minutes' THEN now() ELSE mfa_attempts.window_start END RETURNING attempts",[account,purpose]);
+  return rows[0].attempts<=5;
+ }
+ private mfaHashing=0;
+ async mfaStatus(auth?:string){
+  const account=await this.account(auth);
+  const {rows}=await this.db.pool.query('SELECT enabled_at,pending_expires_at>now() AS pending FROM mfa_totp_factors WHERE account_id=$1',[account]);
+  let available=false;try{mfaKeys();available=true;}catch{}
+  return {available,enabled:!!rows[0]?.enabled_at,pending:rows[0]?.pending===true};
+ }
+ async beginMfa(auth:string|undefined,password:string){
+  const keys=mfaKeys(),account=await this.account(auth);
+  if(this.mfaHashing>=2)throw new HttpException('Authentication busy',429);
+  this.mfaHashing++;
+  try{
+   const initial=await this.db.tx(async c=>{
+    await this.lockActive(c,account,auth);
+    if((await c.query('SELECT 1 FROM mfa_totp_factors WHERE account_id=$1 AND enabled_at IS NOT NULL',[account])).rowCount)throw new ConflictException('Second factor already enabled');
+    const {rows}=await c.query('SELECT email,password_hash FROM accounts WHERE id=$1',[account]);
+    const allowed=await this.mfaAttempt(c,account,'enroll');
+    return {allowed,email:rows[0].email as string,hash:rows[0].password_hash as string};
+   });
+   if(!initial.allowed)throw new HttpException('Too many enrollment attempts',429);
+   if(!await argon2.verify(initial.hash,password))throw new UnauthorizedException('Invalid credentials');
+   const secret=generateTotpSecret(),factorId=randomUUID(),sealed=sealSecret(secret,keys.encryptionKey,account,factorId);
+   return await this.db.tx(async c=>{
+    await this.lockActive(c,account,auth);
+    if(!(await c.query('SELECT 1 FROM accounts WHERE id=$1 AND password_hash=$2',[account,initial.hash])).rowCount)throw new UnauthorizedException();
+    if((await c.query('SELECT 1 FROM mfa_totp_factors WHERE account_id=$1 AND enabled_at IS NOT NULL',[account])).rowCount)throw new ConflictException('Second factor already enabled');
+    await c.query('DELETE FROM mfa_totp_factors WHERE account_id=$1 AND enabled_at IS NULL',[account]);
+    await c.query("INSERT INTO mfa_totp_factors(account_id,factor_id,secret_nonce,secret_ciphertext,secret_tag,pending_expires_at,pending_session_hash) VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes',$6)",[account,factorId,sealed.nonce,sealed.ciphertext,sealed.tag,this.token(auth)]);
+    return {factorId,uri:provisioningUri(secret,initial.email),expiresIn:600};
+   });
+  }finally{this.mfaHashing--;}
+ }
+ async confirmMfa(auth:string|undefined,factorId:string,code:string){
+  const keys=mfaKeys(),account=await this.account(auth);
+  const result=await this.db.tx(async c=>{
+   await this.lockActive(c,account,auth);
+   if(!await this.mfaAttempt(c,account,'enroll'))return {limited:true};
+   const {rows}=await c.query('SELECT * FROM mfa_totp_factors WHERE account_id=$1 AND factor_id=$2 AND pending_session_hash=$3 AND enabled_at IS NULL AND pending_expires_at>now() FOR UPDATE',[account,factorId,this.token(auth)]);
+   if(!rows[0])return null;
+   const row=rows[0];
+   const secret=openSecret({nonce:row.secret_nonce,ciphertext:row.secret_ciphertext,tag:row.secret_tag},keys.encryptionKey,account,factorId);
+   const counter=matchingCounter(secret,code,Math.floor(Date.now()/1000),null);
+   if(counter===null)return null;
+   const {codes,macs}=generateRecoveryCodes(keys.recoveryKey,account,factorId);
+   await c.query('UPDATE mfa_totp_factors SET enabled_at=now(),pending_expires_at=NULL,pending_session_hash=NULL,last_counter=$3 WHERE account_id=$1 AND factor_id=$2',[account,factorId,counter.toString()]);
+   for(const mac of macs)await c.query('INSERT INTO mfa_recovery_codes(account_id,factor_id,code_mac) VALUES($1,$2,$3)',[account,factorId,mac]);
+   await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
+   await c.query('UPDATE account_challenges SET consumed_at=COALESCE(consumed_at,now()) WHERE account_id=$1',[account]);
+   return {recoveryCodes:codes,reauthenticate:true};
+  });
+  if(!result)throw new UnauthorizedException('Invalid or expired factor code');
+  if('limited' in result)throw new HttpException('Too many enrollment attempts',429);
+  return result;
+ }
+ async completeMfa(challenge:string,code:string){
+  const keys=mfaKeys(),hash=digest(challenge);
+  const found=await this.db.pool.query('SELECT account_id FROM mfa_login_challenges WHERE challenge_hash=$1',[hash]);
+  if(!found.rowCount)throw new UnauthorizedException('Invalid or expired challenge');
+  const account=found.rows[0].account_id;
+  const result=await this.db.tx(async c=>{
+   const user=await c.query('SELECT age_verified_at FROM accounts WHERE id=$1 AND suspended_at IS NULL FOR UPDATE',[account]);
+   if(!user.rowCount)return null;
+   const {rows}=await c.query('SELECT f.* FROM mfa_login_challenges l JOIN mfa_totp_factors f ON f.account_id=l.account_id AND f.factor_id=l.factor_id WHERE l.account_id=$1 AND l.challenge_hash=$2 AND l.expires_at>now() AND f.enabled_at IS NOT NULL FOR UPDATE OF l,f',[account,hash]);
+   if(!rows[0])return null;
+   if(!await this.mfaAttempt(c,account,'login'))return {limited:true};
+   const row=rows[0],factorId=row.factor_id;
+   let valid=false;
+   if(/^[0-9]{6}$/.test(code)){
+    const secret=openSecret({nonce:row.secret_nonce,ciphertext:row.secret_ciphertext,tag:row.secret_tag},keys.encryptionKey,account,factorId);
+    const counter=matchingCounter(secret,code,Math.floor(Date.now()/1000),BigInt(row.last_counter));
+    if(counter!==null)valid=await consumeTotpCounter(c,account,factorId,counter);
+   }else{
+    const mac=recoveryMac(code,keys.recoveryKey,account,factorId);
+    if(mac)valid=await consumeRecoveryMac(c,account,factorId,mac);
+   }
+   if(!valid)return null;
+   await c.query('DELETE FROM mfa_login_challenges WHERE account_id=$1',[account]);
+   return this.issueSession(c,account,!!user.rows[0].age_verified_at);
+  });
+  if(!result)throw new UnauthorizedException('Invalid or expired challenge');
+  if('limited' in result)throw new HttpException('Too many second factor attempts',429);
+  return result;
  }
  async logout(auth?:string){await this.db.pool.query('DELETE FROM sessions WHERE token_hash=$1',[this.token(auth)]);}
  // Session metadata is private to the account, not the interaction profile.
@@ -290,6 +392,8 @@ export class IdentityService {
     const result=await c.query('UPDATE accounts SET password_hash=$1 WHERE id=$2 AND password_hash=$3 RETURNING email',[hash,account,initial.passwordHash]);
     if(!result.rowCount)throw new ConflictException('Credentials changed');
     await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM mfa_login_challenges WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM mfa_totp_factors WHERE account_id=$1 AND enabled_at IS NULL',[account]);
     await c.query('DELETE FROM password_change_limits WHERE account_id=$1',[account]);
     // An authenticated successful change resets the previous login bucket.
     await c.query('DELETE FROM login_limits WHERE email_key=$1',[digest(result.rows[0].email)]);
@@ -324,7 +428,7 @@ export class IdentityService {
    if(purpose==='verify-email'){
     await this.lockActive(c,account,auth);
     if(user.email_verified_at)return null;
-   }else if(!user.email_verified_at)return null;
+   }else if(!user.email_verified_at||(await c.query('SELECT 1 FROM mfa_totp_factors WHERE account_id=$1 AND enabled_at IS NOT NULL',[account])).rowCount)return null;
    // One live challenge per purpose; no replacement during its lifetime.
    // New issues are capped independently per account and purpose.
    const issued=await c.query("INSERT INTO account_challenges(account_id,purpose,id,code_mac,expires_at,issued) VALUES($1,$2,$3,$4,now()+interval '10 minutes',1) ON CONFLICT(account_id,purpose) DO UPDATE SET id=excluded.id,code_mac=excluded.code_mac,expires_at=excluded.expires_at,attempts=0,consumed_at=NULL,issued=CASE WHEN account_challenges.window_start<=now()-interval '1 hour' THEN 1 ELSE account_challenges.issued+1 END,window_start=CASE WHEN account_challenges.window_start<=now()-interval '1 hour' THEN now() ELSE account_challenges.window_start END WHERE account_challenges.expires_at<=now() AND (account_challenges.window_start<=now()-interval '1 hour' OR account_challenges.issued<3) RETURNING id",[account,purpose,id,codeMac(cfg.codeKey,id,purpose,code)]);
@@ -382,12 +486,15 @@ export class IdentityService {
     const {rows}=await c.query('SELECT id,email FROM accounts WHERE email=$1 AND email_verified_at IS NOT NULL AND suspended_at IS NULL FOR UPDATE',[email.trim().toLowerCase()]);
     if(!rows[0])return false;
     const account=rows[0].id;
+    if((await c.query('SELECT 1 FROM mfa_totp_factors WHERE account_id=$1 AND enabled_at IS NOT NULL',[account])).rowCount)return false;
     if(!await this.consumeCode(c,account,'recover-password',code,cfg.codeKey))return false;
     // Only a valid code reaches the expensive password hash. The bounded
     // operation count limits concurrency; failure rolls back consumption.
     const hash=await argon2.hash(password,{type:argon2.argon2id});
     await c.query('UPDATE accounts SET password_hash=$1 WHERE id=$2',[hash,account]);
     await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM mfa_login_challenges WHERE account_id=$1',[account]);
+    await c.query('DELETE FROM mfa_totp_factors WHERE account_id=$1 AND enabled_at IS NULL',[account]);
     await c.query('DELETE FROM password_change_limits WHERE account_id=$1',[account]);
     await c.query('DELETE FROM login_limits WHERE email_key=$1',[digest(rows[0].email)]);
     await c.query('UPDATE account_challenges SET consumed_at=COALESCE(consumed_at,now()) WHERE account_id=$1',[account]);

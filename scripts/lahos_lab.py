@@ -22,6 +22,7 @@ import uuid
 
 import lahosctl as ctl
 import lahos_benchmark as benchmark
+import lahos_feed_scenario as feed_scenario
 
 ROOT=Path(__file__).resolve().parents[1]
 SERVICES=("identity","trust","media","social","channels","notifications","messenger","discovery","gateway")
@@ -325,10 +326,13 @@ def main():
     parser.add_argument("--requests",type=int,default=120)
     parser.add_argument("--workers",type=int,default=4)
     parser.add_argument("--benchmark-output",type=Path)
+    parser.add_argument("--feed-scenario",type=int,default=0,metavar="POSTS",help="Exercise feed pagination using 40..1000 synthetic posts.")
     args=parser.parse_args()
     require(not args.benchmark or not args.serve,"Benchmark and interactive serve are mutually exclusive.")
     require(args.benchmark or args.benchmark_output is None,"Output requires --benchmark.")
     if args.benchmark:benchmark.limits(args.requests,args.workers)
+    require(args.feed_scenario==0 or 40<=args.feed_scenario<=1000,"Feed scenario requires 40..1000 posts.")
+    require(not args.feed_scenario or not args.serve,"Feed scenario is not interactive.")
     if args.benchmark_output is not None:require(not args.benchmark_output.exists() and not args.benchmark_output.is_symlink(),"Benchmark output already exists.")
     require(not args.serve or sys.stdin.isatty(),"Interactive terminal required for --serve.")
     preflight(args.pg_bin)
@@ -345,6 +349,8 @@ def main():
             report=benchmark.run(lab,SERVICES,PG_PORT,OWNER,child_env,args.requests,args.workers)
             print(benchmark.write_report(report,args.benchmark_output),flush=True)
             require(report["http"]["successful"]==report["http"]["requests"],"Benchmark observed failed requests; inspect status counts.")
+        if args.feed_scenario:
+            print("FEED SCENARIO:",json.dumps(feed_scenario.run(lab,args.feed_scenario),sort_keys=True),flush=True)
         if args.serve:
             print("Synthetic lab Gateway:",BASE)
             for user in users:

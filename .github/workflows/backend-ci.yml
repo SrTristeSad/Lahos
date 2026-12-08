@@ -302,7 +302,7 @@ jobs:
             (cd "services/$service" && npm install)
           done
           (cd services/identity && npm run build)
-      - run: python3 scripts/lahos_lab.py --mfa --benchmark --requests 120 --workers 4 --benchmark-output lab-benchmark.json
+      - run: python3 scripts/lahos_lab.py --mfa --benchmark --requests 120 --workers 4 --benchmark-output lab-benchmark.json --feed-scenario 120
       - name: Upload synthetic benchmark
         if: always()
         uses: actions/upload-artifact@v4

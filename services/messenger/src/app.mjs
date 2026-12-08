@@ -110,13 +110,15 @@ export function createMessenger({pool,identityUrl,trustUrl,identityKey,trustKey,
  async function list(req,res,parentId=null,highlight=false,collection=null){
   const a=await member(req);if(parentId)await message(a,parentId);
   const cursor=req.query.cursor===undefined?null:id(req.query.cursor);
-  const stats="SELECT m.*, (SELECT count(*)::int FROM message_likes l WHERE l.message_id=m.id) AS likes, (SELECT count(*)::int FROM messages r WHERE r.parent_id=m.id AND r.review_state='approved') AS replies, (SELECT count(DISTINCT r.author_subject)::int FROM messages r WHERE r.parent_id=m.id AND r.review_state='approved' AND r.author_subject<>m.author_subject) AS participants, EXISTS(SELECT 1 FROM message_likes l WHERE l.message_id=m.id AND l.subject=$4) AS liked";
-  const filter=" FROM messages m WHERE m.group_id=$1 AND m.review_state='approved' AND m.parent_id IS NOT DISTINCT FROM $2::uuid AND ($3::uuid IS NULL OR (m.created_at,m.id)<(SELECT created_at,id FROM messages WHERE id=$3 AND group_id=$1))";
+  const stats="SELECT m.*, (SELECT count(*)::int FROM message_likes l WHERE l.message_id=m.id) AS likes, reply_stats.replies, reply_stats.participants, EXISTS(SELECT 1 FROM message_likes l WHERE l.message_id=m.id AND l.subject=$4) AS liked";
+  const filter=" FROM messages m CROSS JOIN LATERAL (SELECT count(*)::int AS replies,(count(DISTINCT r.author_subject) FILTER (WHERE r.author_subject<>m.author_subject))::int AS participants FROM messages r WHERE r.parent_id=m.id AND r.review_state='approved') reply_stats WHERE m.group_id=$1 AND m.review_state='approved' AND m.parent_id IS NOT DISTINCT FROM $2::uuid AND ($3::uuid IS NULL OR (m.created_at,m.id)<(SELECT created_at,id FROM messages WHERE id=$3 AND group_id=$1))";
   // Highlight ordering uses a bounded recent candidate set and ranks in JS.
   const keyword=collection?.kind==='keyword'?collection.keyword:null;
   const mediaFilter=collection?.kind??null;
   const {rows}=await pool.query(stats+filter+" AND ($5::text IS NULL OR strpos(lower(m.body),lower($5))>0) AND ($6::text IS NULL OR $6 NOT IN ('text','photo','video','media') OR ($6='text' AND m.asset_id IS NULL) OR ($6='media' AND m.asset_id IS NOT NULL) OR m.media_kind=$6) AND ($7::boolean OR m.asset_id IS NULL) ORDER BY m.created_at DESC,m.id DESC LIMIT "+(highlight?100:20),[a.groupId,parentId,highlight?null:cursor,a.subject,keyword,mediaFilter,allowGroupMedia]);
-  const visible=await Promise.all(rows.map(async r=>!(await blocked(a,r.author_profile_id))));
+  const checks=new Map();
+  for(const row of rows)if(!checks.has(row.author_profile_id))checks.set(row.author_profile_id,blocked(a,row.author_profile_id));
+  const visible=await Promise.all(rows.map(async r=>!(await checks.get(r.author_profile_id))));
   let items=rows.filter((_,i)=>visible[i]);
   if(highlight)items=items.filter(r=>Date.now()-new Date(r.created_at).getTime()<7*86400000&&r.likes+r.replies>0).sort((a,b)=>(b.likes+3*b.participants+Math.min(b.replies,5))-(a.likes+3*a.participants+Math.min(a.replies,5))).slice(0,20);
   res.json({items:items.map(dto),nextCursor:!highlight&&rows.length===20?rows.at(-1).id:null});

@@ -83,6 +83,10 @@ jobs:
         working-directory: services/social
         env:
           SOCIAL_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_social_test
+      - run: psql "$SOCIAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/004_read_indexes.sql
+        working-directory: services/social
+        env:
+          SOCIAL_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_social_test
       - run: npm test
         working-directory: services/social
         env:
@@ -122,6 +126,10 @@ jobs:
         working-directory: services/messenger
         env:
           MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
+      - run: psql "$MESSENGER_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/007_read_indexes.sql
+        working-directory: services/messenger
+        env:
+          MESSENGER_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_messenger_test
       - run: npm test
         working-directory: services/messenger
         env:
@@ -144,6 +152,10 @@ jobs:
         env:
           CHANNELS_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_channels_test
       - run: psql "$CHANNELS_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/004_content_removals.sql
+        working-directory: services/channels
+        env:
+          CHANNELS_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_channels_test
+      - run: psql "$CHANNELS_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/005_read_indexes.sql
         working-directory: services/channels
         env:
           CHANNELS_DATABASE_URL: postgresql://lahos_test:test_only@127.0.0.1:5432/lahos_channels_test

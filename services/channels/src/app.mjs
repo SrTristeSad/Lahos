@@ -198,7 +198,9 @@ export function createChannels({pool,identityUrl,trustUrl,identityKey,trustKey,a
  app.get(base+'/:channelId/entries/:entryId/comments',async(req,res)=>{
   const a=await actor(req),c=await channel(a,req.params.channelId),en=await entry(a,c,req.params.entryId),after=cursor(req);
   const {rows}=await pool.query('SELECT * FROM entry_comments WHERE entry_id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM entry_comments WHERE id=$2 AND entry_id=$1)) ORDER BY created_at DESC,id DESC LIMIT 20',[en.id,after]);
-  const checks=await Promise.all(rows.map(r=>blocked(a,r.profile_id)));res.json(page(rows,rows.filter((_,i)=>!checks[i]).map(commentDto)));
+  const authors=new Map();
+  for(const row of rows)if(!authors.has(row.profile_id))authors.set(row.profile_id,blocked(a,row.profile_id));
+  const checks=await Promise.all(rows.map(r=>authors.get(r.profile_id)));res.json(page(rows,rows.filter((_,i)=>!checks[i]).map(commentDto)));
  });
  app.delete(base+'/:channelId/entries/:entryId/comments/:commentId',async(req,res)=>{
   const a=await actor(req),c=await channel(a,req.params.channelId),en=await entry(a,c,req.params.entryId);

@@ -2,6 +2,9 @@ import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import http from 'node:http';
+import {once} from 'node:events';
+import {createSocial} from '../src/app.mjs';
 const identity='http://127.0.0.1:4193',trust='http://127.0.0.1:4194',social='http://127.0.0.1:4195';
 const children=[];
 async function start(args,env,health){
@@ -100,4 +103,36 @@ test('profile cards expose no account relationships and respect bio visibility, 
  assert.equal((await call(identity,'DELETE',path,null,b.token)).status,204);
  assert.equal((await call(social,'GET',lookup,null,a.token)).status,404);
  assert.equal((await call(identity,'POST','/internal/v1/profile-cards',{profileIds:[b.id]},a.token)).status,401);
+});
+
+test('feed restriction checks coalesce only within a page and fail closed',async t=>{
+ const own=randomUUID(),author=randomUUID(),other=randomUUID();
+ let restriction=false,unavailable=false,checks=0;
+ async function listen(server){
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  return 'http://127.0.0.1:'+server.address().port;
+ }
+ const identityUrl=await listen(http.createServer((req,res)=>{
+  req.resume();res.setHeader('content-type','application/json');
+  res.end(JSON.stringify({profileId:own,subject:'a'.repeat(64),ageVerified:true,isPublic:true}));
+ }));
+ const trustUrl=await listen(http.createServer(async(req,res)=>{
+  const chunks=[];for await(const chunk of req)chunks.push(chunk);
+  const input=JSON.parse(Buffer.concat(chunks));
+  assert.equal(input.actorProfileId,own);checks++;
+  res.setHeader('content-type','application/json');
+  if(unavailable){res.writeHead(503).end('{}');return;}
+  res.end(JSON.stringify({restricted:restriction&&input.targetProfileId===author}));
+ }));
+ const rows=Array.from({length:20},(_,i)=>({id:randomUUID(),author_profile_id:i===19?other:author,body:'Synthetic',created_at:'2026-01-01T00:00:00Z'}));
+ const app=createSocial({pool:{query:async()=>({rows})},identityUrl,trustUrl,identityKey:'a'.repeat(64),trustKey:'b'.repeat(64)});
+ const base=await listen(http.createServer(app));
+ const feed=()=>call(base,'GET','/v1/social/feed',null,'a'.repeat(64),own);
+ const first=await feed();assert.equal(first.status,200);assert.equal(first.data.items.length,20);assert.equal(checks,2);
+ restriction=true;
+ const second=await feed();assert.equal(second.status,200);assert.equal(second.data.items.length,1);
+ assert.equal(second.data.items[0].profileId,other);assert.equal(second.data.nextCursor,rows.at(-1).id);assert.equal(checks,4);
+ unavailable=true;
+ assert.equal((await feed()).status,503);
 });

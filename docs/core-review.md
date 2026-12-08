@@ -28,3 +28,7 @@ Concluir a CI das correções, medir recursos do laboratório em hardware real, 
 ## Benchmark inicial
 
 O laboratório agora possui workload de leitura limitado, relatório JSON de latência/status/throughput, amostragem /proc e estatísticas dos bancos privados. A medição não inclui todos os serviços oficiais ou cargas de escrita/mídia. Resultados de CI são apenas referência do runner; repetir no hardware real antes de definir limites de capacidade.
+
+## Otimização de leitura
+
+Migrações append-only adicionam oito índices específicos: publicações por autor ativo, paginação de canais e rascunhos, associação de perfil a grupos, contagem de respostas aprovadas por pai, pendências por autor e paginação de ambos os participantes de conversas. Não removem índices antigos nem alteram dados. Messenger reúne as duas agregações de respostas em uma subconsulta lateral. Social feed, mensagens de grupos e comentários de canais deduplicam checagens de bloqueio pelo ID público exato dentro da mesma página, sem cache entre requisições e sem fundir perfis alternativos. Falha do Trust continua negando a página inteira. Os testes cobrem consulta repetida, mudança de bloqueio e indisponibilidade. O impacto dos índices depende da distribuição real dos dados; EXPLAIN ANALYZE em volumes maiores e comparações repetidas ainda pendentes. Instalação usa migração offline e backup prévio; índices consomem espaço e trabalho adicional em escritas.

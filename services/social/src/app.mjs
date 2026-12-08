@@ -75,7 +75,11 @@ export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,all
  function cursor(req){return req.query.cursor===undefined?null:id(req.query.cursor);}
  async function page(a,rows){
   // Bound work and fail closed if Trust is unavailable. Never serialize subjects.
-  const allowed=await Promise.all(rows.map(async r=>!(await blocked(a,r.author_profile_id))));
+  // Share only this page's checks by exact profile ID, including in-flight
+  // promises. No cross-request cache and no mapping of alternate profiles.
+  const checks=new Map();
+  for(const row of rows)if(!checks.has(row.author_profile_id))checks.set(row.author_profile_id,blocked(a,row.author_profile_id));
+  const allowed=await Promise.all(rows.map(async r=>!(await checks.get(r.author_profile_id))));
   return {items:rows.filter((_,i)=>allowed[i]).map(dto),nextCursor:rows.length===20?rows.at(-1).id:null};
  }
  app.post('/v1/social/posts',async(req,res)=>{

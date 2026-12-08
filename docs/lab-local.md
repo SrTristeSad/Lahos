@@ -48,3 +48,7 @@ Alternativamente, no GitHub Actions > Lahos App CI > Run workflow, selecione mai
 ### QR e privacidade
 
 O aplicativo experimental renderiza QR privado sem rede e mantém alternativa manual. Use outro aparelho autenticador: sair do Lahos limpa a configuração temporária. O host Android usa FLAG_SECURE em toda a janela, também no APK comum; capturas e gravações usuais ficam bloqueadas. Leitura do QR e proteção real de captura precisam ser testadas em aparelho físico.
+
+## Benchmark sintético
+
+Execute `python3 scripts/lahos_lab.py --benchmark --requests 240 --workers 4 --benchmark-output benchmark-4.json` como usuário Linux comum. O laboratório cria duas contas e vinte publicações sintéticas, aquece oito rotas de leitura e mede latência P50/P95/P99, status HTTP, throughput, RSS amostrado por processo, CPU por núcleo lógico e tamanho/conexões dos bancos. Limites: 8–2048 requisições, 1–32 workers, sem URL externa configurável. O arquivo é exclusivo (não sobrescreve existentes), sem tokens, conteúdo ou identificadores de contas. O teste falha se houver respostas diferentes de 200, preservando o relatório antes da limpeza. Compare execuções separadas com 1, 4, 8 e 16 workers, sem extrapolar capacidade real. PostgreSQL RSS soma processos e pode duplicar memória compartilhada; CPU é aproximada por amostragem. Não mede mídia, WebSocket, admin, Mail, TLS de produção, gravações concorrentes ou uso real. CI roda 120 requisições com quatro workers e publica relatório, sem metas absolutas de latência.

@@ -24,3 +24,7 @@ Escopo desta revisão: leitura de Gateway, transporte de mídia/realtime e opera
 ## Ordem recomendada
 
 Concluir a CI das correções, medir recursos do laboratório em hardware real, validar instalação e restauração e consolidar os fluxos sociais existentes. Não transformar modos experimentais em produção por alteração de flags. Não declarar capacidade de usuários sem medição. Nenhum novo provedor externo ou alteração de infraestrutura pública nesta revisão.
+
+## Benchmark inicial
+
+O laboratório agora possui workload de leitura limitado, relatório JSON de latência/status/throughput, amostragem /proc e estatísticas dos bancos privados. A medição não inclui todos os serviços oficiais ou cargas de escrita/mídia. Resultados de CI são apenas referência do runner; repetir no hardware real antes de definir limites de capacidade.

@@ -259,6 +259,7 @@ jobs:
           python-version: '3.12'
       - run: python -m py_compile scripts/lahosctl.py scripts/lahos_backup.py scripts/lahos_monitor.py scripts/lahos_setup.py
       - run: python scripts/test_lahosctl.py
+      - run: python scripts/test_lahos_benchmark.py
       - run: python scripts/test_lahos_monitor.py
       - run: python scripts/test_lahos_media_review.py
       - run: sudo apt-get update && sudo apt-get install -y postgresql-client-16
@@ -289,7 +290,15 @@ jobs:
             (cd "services/$service" && npm install)
           done
           (cd services/identity && npm run build)
-      - run: python3 scripts/lahos_lab.py --mfa
+      - run: python3 scripts/lahos_lab.py --mfa --benchmark --requests 120 --workers 4 --benchmark-output lab-benchmark.json
+      - name: Upload synthetic benchmark
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lahos-lab-benchmark
+          path: lab-benchmark.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   mail-test:
     runs-on: ubuntu-24.04

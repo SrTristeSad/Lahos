@@ -21,6 +21,7 @@ import urllib.parse
 import uuid
 
 import lahosctl as ctl
+import lahos_benchmark as benchmark
 
 ROOT=Path(__file__).resolve().parents[1]
 SERVICES=("identity","trust","media","social","channels","notifications","messenger","discovery","gateway")
@@ -320,7 +321,15 @@ def main():
     parser.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/16/bin"))
     parser.add_argument("--mfa",action="store_true",help="Enable synthetic MFA routes only in the disposable lab.")
     parser.add_argument("--serve",action="store_true",help="Keep disposable synthetic fixtures available on loopback until Ctrl+C.")
+    parser.add_argument("--benchmark",action="store_true",help="Run bounded synthetic read workload after smoke tests.")
+    parser.add_argument("--requests",type=int,default=120)
+    parser.add_argument("--workers",type=int,default=4)
+    parser.add_argument("--benchmark-output",type=Path)
     args=parser.parse_args()
+    require(not args.benchmark or not args.serve,"Benchmark and interactive serve are mutually exclusive.")
+    require(args.benchmark or args.benchmark_output is None,"Output requires --benchmark.")
+    if args.benchmark:benchmark.limits(args.requests,args.workers)
+    if args.benchmark_output is not None:require(not args.benchmark_output.exists() and not args.benchmark_output.is_symlink(),"Benchmark output already exists.")
     require(not args.serve or sys.stdin.isatty(),"Interactive terminal required for --serve.")
     preflight(args.pg_bin)
     if args.serve:
@@ -332,6 +341,10 @@ def main():
         users=lab.smoke()
         if args.mfa:lab.smoke_mfa()
         else:lab.expect("GET","/v1/auth/mfa/status",404)
+        if args.benchmark:
+            report=benchmark.run(lab,SERVICES,PG_PORT,OWNER,child_env,args.requests,args.workers)
+            print(benchmark.write_report(report,args.benchmark_output),flush=True)
+            require(report["http"]["successful"]==report["http"]["requests"],"Benchmark observed failed requests; inspect status counts.")
         if args.serve:
             print("Synthetic lab Gateway:",BASE)
             for user in users:
@@ -354,6 +367,6 @@ if __name__=="__main__":
     os.umask(0o077)
     try:
         sys.exit(main())
-    except (LabError,OSError,subprocess.SubprocessError) as exc:
+    except (LabError,OSError,ValueError,subprocess.SubprocessError) as exc:
         print("Lab failed:",str(exc),file=sys.stderr)
         sys.exit(1)

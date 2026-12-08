@@ -30,12 +30,12 @@ class ProfilesApi {
 }
 // Enrich only the rows fetched for the mounted screen, with no shared cache.
 // Unavailable names are not synthesized; HTTP data remains authoritative.
-Future<List<Json>> namedRows(Session session,List<Json> rows,{String key='profileId'})async{
+Future<List<Json>> namedRows(Session session,List<Json> rows,{String key='profileId',bool requireCurrent=false})async{
   try{
     final names=await ProfilesApi(session).names(rows.map((r)=>r[key] is String?r[key] as String:''));
     return rows.map((r)=><String,dynamic>{...r,'resolvedName':names[r[key]]}).toList();
   }on ApiError catch(e){
-    if(e.status==401){rethrow;}
+    if(e.status==401||(requireCurrent&&(e.status==403||e.status==0))){rethrow;}
     return rows;
   }
 }

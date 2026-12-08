@@ -59,7 +59,7 @@ class _FeedScreenState extends State<FeedScreen>{
       final next=page['nextCursor'];
       if(raw.length>20||raw.any((row)=>!FeedApi.validId(field(row,'id'))||!FeedApi.validId(field(row,'profileId')))|| 
          (next!=null&&(next is! String||!FeedApi.validId(next)||next==requested||(more&&cursors.contains(next))))){throw const ApiError(0);}
-      final rows=await namedRows(widget.session,raw);
+      final rows=await namedRows(widget.session,raw,requireCurrent:true);
       if(!mounted||!canRead||owner!=widget.session.selectedProfile||mode!=following)return;
       setState((){
         if(!more)reset();
@@ -192,9 +192,9 @@ class _PostDetailState extends State<PostDetail>{
     if(loading)return;
     setState((){loading=true;error=null;});
     try{
-      final current=(await namedRows(widget.session,[await api.detail(widget.id)])).single;
+      final current=(await namedRows(widget.session,[await api.detail(widget.id)],requireCurrent:true)).single;
       final page=await api.comments(widget.id,cursor:more?cursor:null);
-      final rows=await namedRows(widget.session,asList(page['items']));
+      final rows=await namedRows(widget.session,asList(page['items']),requireCurrent:true);
       if(!mounted)return;
       setState((){
         post=current;

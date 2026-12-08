@@ -60,7 +60,17 @@ test('feed, ownership, account-level likes, comments and blocks',async()=>{
  assert.equal((await call(social,'GET',p,null,b.token)).status,404);
  assert.equal((await call(social,'POST',p+'/comments',{text:'blocked'},b.token)).status,404);
  assert.equal((await call(social,'GET',p+'/comments',null,a.token)).data.items.length,0);
- assert.equal((await call(social,'POST','/v1/social/blocks/remove',{targetProfileId:b.id},a.token)).status,204);
+ const listed=await call(social,'GET','/v1/social/blocks',null,a.token);
+ assert.equal(listed.status,200);assert.equal(listed.data.items.length,1);
+ const block=listed.data.items[0];
+ assert.deepEqual(Object.keys(block).sort(),['blockId','createdAt','targetProfileId']);
+ assert.equal(block.targetProfileId,alt);assert.equal(listed.data.nextCursor,null);
+ assert.deepEqual((await call(social,'GET','/v1/social/blocks',null,b.token)).data,{items:[],nextCursor:null});
+ assert.equal((await call(social,'DELETE','/v1/social/blocks/'+block.blockId,null,b.token)).status,404);
+ assert.equal((await call(social,'GET',p,null,b.token)).status,404);
+ assert.equal((await call(social,'DELETE','/v1/social/blocks/'+block.blockId,null,a.token)).status,204);
+ assert.equal((await call(social,'DELETE','/v1/social/blocks/'+block.blockId,null,a.token)).status,404);
+ assert.deepEqual((await call(social,'GET','/v1/social/blocks',null,a.token)).data,{items:[],nextCursor:null});
  assert.equal((await call(social,'GET',p,null,b.token)).status,200);
  assert.equal((await call(social,'DELETE',p+'/like',null,b.token)).status,204);
  assert.equal((await call(social,'GET',p,null,a.token)).data.likes,0);

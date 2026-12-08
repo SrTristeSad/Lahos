@@ -51,7 +51,7 @@ export function createTrust({pool,identityUrl,identityKey,callerKeys,adminKey}){
   const {actorProfileId,targetProfileId}=input(req.body,['actorProfileId','targetProfileId']);
   const a=await actor(req,actorProfileId),b=await target(targetProfileId);
   if(a===b)throw new ApiError(400,'Cannot block own account');
-  await pool.query('INSERT INTO user_blocks(blocker,blocked) VALUES($1,$2) ON CONFLICT DO NOTHING',[a,b]);
+  await pool.query('INSERT INTO user_blocks(blocker,blocked,target_profile_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[a,b,targetProfileId]);
   res.sendStatus(204);
  });
  app.post('/internal/v1/blocks/remove',async(req,res)=>{
@@ -59,6 +59,25 @@ export function createTrust({pool,identityUrl,identityKey,callerKeys,adminKey}){
   const {actorProfileId,targetProfileId}=input(req.body,['actorProfileId','targetProfileId']);
   const a=await actor(req,actorProfileId),b=await target(targetProfileId);
   await pool.query('DELETE FROM user_blocks WHERE blocker=$1 AND blocked=$2',[a,b]);
+  res.sendStatus(204);
+ });
+ // Management is outgoing-only and scoped to the authenticated account.
+ // Return the originally selected profile, never resolve other aliases.
+ app.post('/internal/v1/blocks/list',async(req,res)=>{
+  if(req.caller!=='social')throw new ApiError(403,'Forbidden service');
+  const fields=req.body?.cursor===undefined?['actorProfileId']:['actorProfileId','cursor'];
+  const {actorProfileId,cursor}=input(req.body,fields);
+  const a=await actor(req,actorProfileId);
+  const {rows}=await pool.query('SELECT block_id,target_profile_id,created_at FROM user_blocks WHERE blocker=$1 AND ($2::uuid IS NULL OR block_id>$2) ORDER BY block_id LIMIT 21',[a,cursor??null]);
+  const page=rows.slice(0,20);
+  res.json({items:page.map(r=>({blockId:r.block_id,targetProfileId:r.target_profile_id,createdAt:r.created_at})),nextCursor:rows.length>20?page.at(-1).block_id:null});
+ });
+ app.post('/internal/v1/blocks/remove-by-id',async(req,res)=>{
+  if(req.caller!=='social')throw new ApiError(403,'Forbidden service');
+  const {actorProfileId,blockId}=input(req.body,['actorProfileId','blockId']);
+  const a=await actor(req,actorProfileId);
+  const {rowCount}=await pool.query('DELETE FROM user_blocks WHERE blocker=$1 AND block_id=$2',[a,blockId]);
+  if(!rowCount)throw new ApiError(404,'Not found');
   res.sendStatus(204);
  });
  app.post('/internal/v1/blocks/check',async(req,res)=>{

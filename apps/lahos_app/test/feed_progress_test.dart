@@ -100,7 +100,10 @@ void main(){
       await tester.tap(menu);await tester.pumpAndSettle();
       await tester.tap(find.text('Editar publicação'));await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField), 'Texto editado');
-      await tester.tap(find.text('Salvar'));await tester.pumpAndSettle();
+      await tester.pumpAndSettle();
+      final save=find.widgetWithText(FilledButton,'Salvar');
+      expect(tester.widget<FilledButton>(save).onPressed,isNotNull);
+      await tester.tap(save);await tester.pumpAndSettle();
       expect(api.edited,'Texto editado');
       expect(find.text('Texto editado'),findsOneWidget);
       expect(api.feedCalls,1);

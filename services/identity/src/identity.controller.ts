@@ -26,6 +26,10 @@ class MfaConfirm {
  @IsUUID() factorId!:string;
  @IsString() @Matches(/^[0-9]{6}$/) code!:string;
 }
+class MfaManage {
+ @IsString() @Length(12,128) password!:string;
+ @IsString() @Matches(/^(?:[0-9]{6}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{8}){3})$/) code!:string;
+}
 class MfaLogin {
  @IsString() @Matches(/^[a-f0-9]{64}$/) challenge!:string;
  @IsString() @Matches(/^(?:[0-9]{6}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{8}){3})$/) code!:string;
@@ -57,6 +61,12 @@ export class IdentityController {
  mfaConfirm(@Body() body:MfaConfirm,@Headers('authorization') auth?:string){return this.service.confirmMfa(auth,body.factorId,body.code);}
  @Post('auth/mfa/login') @HttpCode(200) @Header('Cache-Control','no-store')
  mfaLogin(@Body() body:MfaLogin){return this.service.completeMfa(body.challenge,body.code);}
+ @Post('auth/mfa/disable') @HttpCode(204) @Header('Cache-Control','no-store')
+ mfaDisable(@Body() body:MfaManage,@Headers('authorization') auth?:string){return this.service.disableMfa(auth,body.password,body.code);}
+ @Post('auth/mfa/replacement/begin') @HttpCode(200) @Header('Cache-Control','no-store')
+ mfaReplace(@Body() body:MfaManage,@Headers('authorization') auth?:string){return this.service.beginMfaReplacement(auth,body.password,body.code);}
+ @Post('auth/mfa/replacement/confirm') @HttpCode(200) @Header('Cache-Control','no-store')
+ mfaReplaceConfirm(@Body() body:MfaConfirm,@Headers('authorization') auth?:string){return this.service.confirmMfaReplacement(auth,body.factorId,body.code);}
  @Post('auth/logout') @HttpCode(204) logout(@Headers('authorization') auth?:string){return this.service.logout(auth);}
  @Get('auth/sessions') sessions(@Headers('authorization') auth?:string){return this.service.sessions(auth);}
  @Delete('auth/sessions/:id') @HttpCode(204) revokeSession(@Param('id',ParseUUIDPipe) id:string,@Headers('authorization') auth?:string){return this.service.revokeSession(auth,id);}

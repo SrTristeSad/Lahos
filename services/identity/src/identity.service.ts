@@ -255,7 +255,7 @@ export class IdentityService {
    return this.issueSession(c,user.id,!!fresh.rows[0].age_verified_at);
   });
  }
- private async mfaAttempt(c:PoolClient,account:string,purpose:'enroll'|'login'){
+ private async mfaAttempt(c:PoolClient,account:string,purpose:'enroll'|'login'|'manage'){
   const {rows}=await c.query("INSERT INTO mfa_attempts(account_id,purpose,window_start,attempts) VALUES($1,$2,now(),1) ON CONFLICT(account_id,purpose) DO UPDATE SET attempts=CASE WHEN mfa_attempts.window_start<=now()-interval '15 minutes' THEN 1 ELSE LEAST(mfa_attempts.attempts+1,6) END,window_start=CASE WHEN mfa_attempts.window_start<=now()-interval '15 minutes' THEN now() ELSE mfa_attempts.window_start END RETURNING attempts",[account,purpose]);
   return rows[0].attempts<=5;
  }
@@ -311,6 +311,87 @@ export class IdentityService {
   });
   if(!result)throw new UnauthorizedException('Invalid or expired factor code');
   if('limited' in result)throw new HttpException('Too many enrollment attempts',429);
+  return result;
+ }
+ // A sensitive factor change must reauthenticate the password and consume
+ // an unused second factor under the account lock. No email-only fallback.
+ private async manageMfa(auth:string|undefined,password:string,code:string,action:'replace'|'disable'){
+  const keys=mfaKeys(),account=await this.account(auth);
+  if(this.mfaHashing>=2)throw new HttpException('Authentication busy',429);
+  this.mfaHashing++;
+  try{
+   const initial=await this.db.tx(async c=>{
+    await this.lockActive(c,account,auth);
+    const {rows}=await c.query('SELECT a.email,a.password_hash,f.factor_id FROM accounts a JOIN mfa_totp_factors f ON f.account_id=a.id WHERE a.id=$1 AND f.enabled_at IS NOT NULL',[account]);
+    if(!rows[0])throw new ConflictException('Second factor not enabled');
+    const allowed=await this.mfaAttempt(c,account,'manage');
+    return {allowed,email:rows[0].email as string,hash:rows[0].password_hash as string,factorId:rows[0].factor_id as string};
+   });
+   if(!initial.allowed)throw new HttpException('Too many factor management attempts',429);
+   if(!await argon2.verify(initial.hash,password))throw new UnauthorizedException('Invalid credentials');
+   const result=await this.db.tx(async c=>{
+    await this.lockActive(c,account,auth);
+    if(!(await c.query('SELECT 1 FROM accounts WHERE id=$1 AND password_hash=$2',[account,initial.hash])).rowCount)return null;
+    const {rows}=await c.query('SELECT * FROM mfa_totp_factors WHERE account_id=$1 AND factor_id=$2 AND enabled_at IS NOT NULL FOR UPDATE',[account,initial.factorId]);
+    if(!rows[0])return null;
+    const row=rows[0];
+    let valid=false;
+    if(/^[0-9]{6}$/.test(code)){
+     const secret=openSecret({nonce:row.secret_nonce,ciphertext:row.secret_ciphertext,tag:row.secret_tag},keys.encryptionKey,account,initial.factorId);
+     const counter=matchingCounter(secret,code,Math.floor(Date.now()/1000),BigInt(row.last_counter));
+     if(counter!==null)valid=await consumeTotpCounter(c,account,initial.factorId,counter);
+    }else{
+     const mac=recoveryMac(code,keys.recoveryKey,account,initial.factorId);
+     if(mac)valid=await consumeRecoveryMac(c,account,initial.factorId,mac);
+    }
+    if(!valid)return null;
+    if(action==='disable'){
+     // Deletion cascades to the old recovery set, replacement and login challenge.
+     await c.query('DELETE FROM mfa_totp_factors WHERE account_id=$1 AND factor_id=$2',[account,initial.factorId]);
+     await this.invalidateMfaChange(c,account);
+     return {disabled:true,reauthenticate:true};
+    }
+    const secret=generateTotpSecret(),factorId=randomUUID(),sealed=sealSecret(secret,keys.encryptionKey,account,factorId);
+    await c.query('DELETE FROM mfa_replacements WHERE account_id=$1',[account]);
+    await c.query("INSERT INTO mfa_replacements(account_id,old_factor_id,new_factor_id,secret_nonce,secret_ciphertext,secret_tag,session_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '10 minutes')",[account,initial.factorId,factorId,sealed.nonce,sealed.ciphertext,sealed.tag,this.token(auth)]);
+    return {factorId,uri:provisioningUri(secret,initial.email),expiresIn:600};
+   });
+   if(!result)throw new UnauthorizedException('Invalid credentials or second factor');
+   return result;
+  }finally{this.mfaHashing--;}
+ }
+ private async invalidateMfaChange(c:PoolClient,account:string){
+  await c.query('DELETE FROM mfa_login_challenges WHERE account_id=$1',[account]);
+  await c.query('DELETE FROM sessions WHERE account_id=$1',[account]);
+  await c.query('UPDATE account_challenges SET consumed_at=COALESCE(consumed_at,now()) WHERE account_id=$1',[account]);
+ }
+ async disableMfa(auth:string|undefined,password:string,code:string){
+  await this.manageMfa(auth,password,code,'disable');
+ }
+ async beginMfaReplacement(auth:string|undefined,password:string,code:string){
+  return this.manageMfa(auth,password,code,'replace');
+ }
+ async confirmMfaReplacement(auth:string|undefined,factorId:string,code:string){
+  const keys=mfaKeys(),account=await this.account(auth);
+  const result=await this.db.tx(async c=>{
+   await this.lockActive(c,account,auth);
+   if(!await this.mfaAttempt(c,account,'manage'))return {limited:true};
+   const {rows}=await c.query('SELECT r.* FROM mfa_replacements r JOIN mfa_totp_factors f ON f.account_id=r.account_id AND f.factor_id=r.old_factor_id WHERE r.account_id=$1 AND r.new_factor_id=$2 AND r.session_hash=$3 AND r.expires_at>now() AND f.enabled_at IS NOT NULL FOR UPDATE OF r,f',[account,factorId,this.token(auth)]);
+   if(!rows[0])return null;
+   const row=rows[0];
+   const secret=openSecret({nonce:row.secret_nonce,ciphertext:row.secret_ciphertext,tag:row.secret_tag},keys.encryptionKey,account,factorId);
+   const counter=matchingCounter(secret,code,Math.floor(Date.now()/1000),null);
+   if(counter===null)return null;
+   const {codes,macs}=generateRecoveryCodes(keys.recoveryKey,account,factorId);
+   // All changes commit together: the original factor survives a failure.
+   await c.query('DELETE FROM mfa_totp_factors WHERE account_id=$1 AND factor_id=$2',[account,row.old_factor_id]);
+   await c.query('INSERT INTO mfa_totp_factors(account_id,factor_id,secret_nonce,secret_ciphertext,secret_tag,enabled_at,last_counter) VALUES($1,$2,$3,$4,$5,now(),$6)',[account,factorId,row.secret_nonce,row.secret_ciphertext,row.secret_tag,counter.toString()]);
+   for(const mac of macs)await c.query('INSERT INTO mfa_recovery_codes(account_id,factor_id,code_mac) VALUES($1,$2,$3)',[account,factorId,mac]);
+   await this.invalidateMfaChange(c,account);
+   return {recoveryCodes:codes,reauthenticate:true};
+  });
+  if(!result)throw new UnauthorizedException('Invalid or expired replacement');
+  if('limited' in result)throw new HttpException('Too many factor management attempts',429);
   return result;
  }
  async completeMfa(challenge:string,code:string){

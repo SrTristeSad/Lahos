@@ -72,7 +72,7 @@ test('MFA enrollment and completion remain private',async t=>{
  let forwarded=0;
  const upstream=await listen(http.createServer((req,res)=>{forwarded++;res.end('{}');}),t);
  const base=await listen(createGateway({identityUrl:upstream}),t);
- for(const [method,path] of [['GET','status'],['POST','begin'],['POST','confirm'],['POST','login']]){
+ for(const [method,path] of [['GET','status'],['POST','begin'],['POST','confirm'],['POST','login'],['POST','disable'],['POST','replacement/begin'],['POST','replacement/confirm']]){
   const response=await fetch(base+'/v1/auth/mfa/'+path,{method,headers:{'content-type':'application/json'},...(method==='POST'?{body:'{}'}:{})});
   assert.equal(response.status,404);await response.text();
  }

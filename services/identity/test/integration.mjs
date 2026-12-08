@@ -304,3 +304,46 @@ test('MFA enrollment binds session, revokes tokens, prevents password-only and r
  assert.equal((await call('POST','/auth/recovery-confirm',{email,code:oldRecovery,newPassword:'synthetic-reset-password'},null)).status,400);
  assert.equal((await call('GET','/profiles',null,success.data.accessToken)).status,200);
 });
+
+test('MFA replacement preserves old protection until confirmation and disable reauthenticates',async()=>{
+ const email=randomUUID()+'@example.test',password='synthetic-management-password';
+ assert.equal((await call('POST','/auth/register',{email,password,displayName:'Management fixture'})).status,201);
+ const login=()=>call('POST','/auth/login',{email,password});
+ const token=(await login()).data.accessToken;
+ const begun=await call('POST','/auth/mfa/begin',{password},token);
+ assert.equal(begun.status,200);
+ const secret=decodeFixtureBase32(new URL(begun.data.uri).searchParams.get('secret'));
+ const enrollment=await call('POST','/auth/mfa/confirm',{factorId:begun.data.factorId,code:totpAtCounter(secret,counterAt(Math.floor(Date.now()/1000)))},token);
+ assert.equal(enrollment.status,200);
+ const old=enrollment.data.recoveryCodes;
+ const loginWith=async code=>{
+  const challenge=(await login()).data.challenge;
+  return call('POST','/auth/mfa/login',{challenge,code});
+ };
+ const a=(await loginWith(old[0])).data.accessToken;
+ const b=(await loginWith(old[1])).data.accessToken;
+ assert.ok(a&&b);
+ assert.equal((await call('POST','/auth/mfa/disable',{password:'incorrect-password',code:old[2]},a)).status,401);
+ const pending=await call('POST','/auth/mfa/replacement/begin',{password,code:old[2]},a);
+ assert.equal(pending.status,200);
+ assert.equal((await call('GET','/auth/mfa/status',null,a)).data.enabled,true);
+ // Old credentials are still usable for a challenge already issued while replacement is pending.
+ const challenge=(await login()).data.challenge;
+ assert.ok(challenge);
+ const replacementSecret=decodeFixtureBase32(new URL(pending.data.uri).searchParams.get('secret'));
+ const newCode=totpAtCounter(replacementSecret,counterAt(Math.floor(Date.now()/1000)));
+ assert.equal((await call('POST','/auth/mfa/replacement/confirm',{factorId:pending.data.factorId,code:newCode},b)).status,401);
+ const replacement=await call('POST','/auth/mfa/replacement/confirm',{factorId:pending.data.factorId,code:newCode},a);
+ assert.equal(replacement.status,200);assert.equal(replacement.data.recoveryCodes.length,10);
+ for(const session of [a,b])assert.equal((await call('GET','/profiles',null,session)).status,401);
+ assert.equal((await call('POST','/auth/mfa/login',{challenge,code:old[3]})).status,401);
+ const afterReplace=await login();
+ assert.equal(afterReplace.data.mfaRequired,true);
+ assert.equal((await call('POST','/auth/mfa/login',{challenge:afterReplace.data.challenge,code:old[3]})).status,401);
+ const fresh=await call('POST','/auth/mfa/login',{challenge:afterReplace.data.challenge,code:replacement.data.recoveryCodes[0]});
+ assert.equal(fresh.status,200);
+ assert.equal((await call('POST','/auth/mfa/disable',{password,code:replacement.data.recoveryCodes[1]},fresh.data.accessToken)).status,204);
+ assert.equal((await call('GET','/profiles',null,fresh.data.accessToken)).status,401);
+ const final=await login();assert.equal(final.status,200);assert.ok(final.data.accessToken);assert.equal(final.data.mfaRequired,undefined);
+ assert.equal((await call('GET','/auth/mfa/status',null,final.data.accessToken)).data.enabled,false);
+});

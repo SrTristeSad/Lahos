@@ -18,6 +18,10 @@ const routes = [
  ['DELETE', /^\/v1\/profiles\/[0-9a-f-]{36}$/i],
  ['PUT', /^\/v1\/preferences\/interaction-profile$/]
 ];
+const labMfaRoutes=[
+ ['GET',/^\/v1\/auth\/mfa\/status$/],
+ ['POST',/^\/v1\/auth\/mfa\/(?:begin|confirm|login|disable|replacement\/begin|replacement\/confirm)$/]
+];
 const socialRoutes=[
  ['POST',/^\/v1\/social\/profile-cards$/],
  ['GET',/^\/v1\/social\/profiles\/[0-9a-f-]{36}$/i],
@@ -76,9 +80,10 @@ const json = (res,status,body) => {
  res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
  res.end(JSON.stringify(body));
 };
-export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',messengerUrl='http://127.0.0.1:4104',channelsUrl='http://127.0.0.1:4105',mediaUrl='http://127.0.0.1:4106',discoveryUrl='http://127.0.0.1:4107',notificationsUrl='http://127.0.0.1:4108',timeoutMs=10000}={}) {
+export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='http://127.0.0.1:4103',messengerUrl='http://127.0.0.1:4104',channelsUrl='http://127.0.0.1:4105',mediaUrl='http://127.0.0.1:4106',discoveryUrl='http://127.0.0.1:4107',notificationsUrl='http://127.0.0.1:4108',timeoutMs=10000,labMfa=false}={}) {
  const identity=new URL(identityUrl),social=new URL(socialUrl),messenger=new URL(messengerUrl),channels=new URL(channelsUrl),media=new URL(mediaUrl),discovery=new URL(discoveryUrl),notifications=new URL(notificationsUrl);
  for(const u of [identity,social,messenger,channels,media,discovery,notifications])if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid service URL');
+ if(labMfa&&(process.env.NODE_ENV!=='test'||identity.origin!=='http://127.0.0.1:44101'))throw new Error('Invalid MFA laboratory configuration');
  const mediaProxy=createMediaProxy(media,channels,messenger);
  const server=http.createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
   const requestId=randomUUID();
@@ -90,7 +95,7 @@ export function createGateway({identityUrl='http://127.0.0.1:4101',socialUrl='ht
   const raw=req.url??'';
   const path=raw.split('?')[0];
   const socialMatch=socialRoutes.some(([method,re])=>method===req.method&&re.test(path));
-  const identityMatch=routes.some(([method,re])=>method===req.method&&re.test(raw));
+  const identityMatch=routes.some(([method,re])=>method===req.method&&re.test(raw))||(labMfa&&labMfaRoutes.some(([method,re])=>method===req.method&&re.test(raw)));
   const messengerMatch=messengerRoutes.some(([method,re])=>method===req.method&&re.test(path));
   const channelMatch=channelRoutes.some(([method,re])=>method===req.method&&re.test(path));
   const discoveryMatch=discoveryRoutes.some(([method,re])=>method===req.method&&re.test(raw));

@@ -289,7 +289,7 @@ jobs:
             (cd "services/$service" && npm install)
           done
           (cd services/identity && npm run build)
-      - run: python3 scripts/lahos_lab.py
+      - run: python3 scripts/lahos_lab.py --mfa
 
   mail-test:
     runs-on: ubuntu-24.04

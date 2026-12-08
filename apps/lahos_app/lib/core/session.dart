@@ -221,7 +221,7 @@ class Session extends ChangeNotifier {
   }
   Future<MfaEnrollment> beginMfa(String password,{String? oldCode})async{
     if(password.length<12||password.length>128||(oldCode!=null&&!validMfaCode(oldCode))){throw const ApiError(400);}
-    return MfaEnrollment.fromJson(asObject(await _mfaCall('POST',oldCode==null?'/v1/auth/mfa/begin':'/v1/auth/mfa/replacement/begin',body:{'password':password,if(oldCode!=null)'code':oldCode})));
+    return MfaEnrollment.fromJson(asObject(await _mfaCall('POST',oldCode==null?'/v1/auth/mfa/begin':'/v1/auth/mfa/replacement/begin',body:{'password':password,'code':?oldCode})));
   }
   Future<void> confirmMfa(String id,String code,{bool replacement=false})async{
     if(!mfaTestAllowed||!_foreground||!validFactor(id)||!validTotp(code)){throw const ApiError(400);}

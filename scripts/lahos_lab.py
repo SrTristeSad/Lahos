@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Disposable native Linux integration lab. Never uses the installed database."""
 import argparse
+import base64
+import hashlib
+import hmac
+import struct
 import json
 import os
 from pathlib import Path
@@ -13,6 +17,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 import uuid
 
 import lahosctl as ctl
@@ -36,7 +41,7 @@ def child_env():
     return {"PATH":os.environ.get("PATH","/usr/bin:/bin"),
             "HOME":os.environ.get("HOME","/tmp"),"LANG":"C.UTF-8"}
 
-def configuration(directory):
+def configuration(directory,mfa=False):
     envs=ctl.make_config(ROOT)
     for service in SERVICES:
         env=envs[service]
@@ -55,6 +60,9 @@ def configuration(directory):
             env["DATABASE_URL"]=f"postgresql://{user}:{secrets.token_hex(32)}@127.0.0.1:{PG_PORT}/{user}"
     envs["media"]["MEDIA_ROOT"]=str(directory/"media")
     envs["identity"]["AGE_VERIFIER_KEY"]=secrets.token_hex(32)
+    if mfa:
+        envs["identity"].update(MFA_TEST_ENABLED="true",MFA_ENCRYPTION_KEY=secrets.token_hex(32),MFA_RECOVERY_KEY=secrets.token_hex(32))
+        envs["gateway"]["LAHOS_LAB_MFA"]="true"
     return {s:envs[s] for s in SERVICES}
 
 def preflight(pg_bin):
@@ -79,13 +87,14 @@ def entry(service):
     return ROOT/"services"/service/("dist/main.js" if service=="identity" else "src/main.mjs")
 
 class Lab:
-    def __init__(self,pg_bin):
+    def __init__(self,pg_bin,mfa=False):
         self.pg_bin=pg_bin
         self.directory=Path(tempfile.mkdtemp(prefix="lahos-lab-",dir="/tmp"))
         self.data=self.directory/"postgres"
         self.socket_dir=self.directory/"socket"
         self.socket_dir.mkdir(mode=0o700)
-        self.envs=configuration(self.directory)
+        self.envs=configuration(self.directory,mfa)
+        self.mfa=mfa
         self.children=[]
         self.pg_started=False
         self.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
@@ -242,6 +251,47 @@ class Lab:
         print("PASS: age gate, profiles, feed, channels, groups, direct messages, notifications, media gate, blocks, logout.",flush=True)
         return a,b
 
+    def smoke_mfa(self):
+        path="/v1/auth/mfa/"
+        self.expect("GET",path+"status",401)
+        a=self.account("Laboratorio MFA")
+        status=self.expect("GET",path+"status",200,account=a)
+        require(status["available"] is True and status["enabled"] is False,"MFA unavailable")
+        pending=self.expect("POST",path+"begin",200,account=a,body={"password":a["password"]})
+        uri=urllib.parse.urlsplit(pending["uri"])
+        require(uri.scheme=="otpauth" and uri.netloc=="totp","Unexpected authenticator URI")
+        secret=base64.b32decode(urllib.parse.parse_qs(uri.query)["secret"][0])
+        counter=int(time.time())//30
+        def totp(step):
+            digest=hmac.new(secret,struct.pack(">Q",step),hashlib.sha1).digest()
+            offset=digest[-1]&15
+            return str((int.from_bytes(digest[offset:offset+4],"big")&0x7fffffff)%1000000).zfill(6)
+        confirmed=self.expect("POST",path+"confirm",200,account=a,body={"factorId":pending["factorId"],"code":totp(counter)})
+        codes=confirmed["recoveryCodes"]
+        require(len(codes)==10 and len(set(codes))==10 and confirmed["reauthenticate"] is True,"Recovery set invalid")
+        self.expect("GET","/v1/age-verification",401,account=a)
+        credentials={"email":a["email"],"password":a["password"]}
+        challenge=self.expect("POST","/v1/auth/login",200,body=credentials)
+        require(challenge["mfaRequired"] is True and "accessToken" not in challenge,"Password-only login granted")
+        ch=challenge["challenge"]
+        self.expect("GET","/v1/age-verification",401,headers={"Authorization":"Bearer "+ch})
+        self.expect("POST",path+"login",401,body={"challenge":ch,"code":totp(counter)})
+        result=self.expect("POST",path+"login",200,body={"challenge":ch,"code":codes[0]})
+        a["token"]=result["accessToken"]
+        self.expect("POST",path+"login",401,body={"challenge":ch,"code":codes[0]})
+        require(self.expect("GET","/v1/age-verification",200,account=a)["ageVerified"] is True,"Age state changed")
+        self.expect("GET","/v1/social/feed",200,account=a)
+        second=self.expect("POST","/v1/auth/login",200,body=credentials)["challenge"]
+        self.expect("POST",path+"login",401,body={"challenge":second,"code":codes[0]})
+        self.expect("POST",path+"disable",204,account=a,body={"password":a["password"],"code":codes[1]})
+        self.expect("GET","/v1/age-verification",401,account=a)
+        self.expect("POST",path+"login",401,body={"challenge":second,"code":codes[2]})
+        login=self.expect("POST","/v1/auth/login",200,body=credentials)
+        require("accessToken" in login and "mfaRequired" not in login,"Disable did not restore normal login")
+        a["token"]=login["accessToken"]
+        self.expect("POST","/v1/auth/logout",204,account=a)
+        print("PASS: Gateway MFA enrollment, token revocation, login challenge, replay, recovery code, age gate and disable.",flush=True)
+
     def close(self):
         for process in reversed(self.children):
             if process.poll() is None:
@@ -268,17 +318,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin",type=Path,default=Path("/usr/lib/postgresql/16/bin"))
+    parser.add_argument("--mfa",action="store_true",help="Enable synthetic MFA routes only in the disposable lab.")
     parser.add_argument("--serve",action="store_true",help="Keep disposable synthetic fixtures available on loopback until Ctrl+C.")
     args=parser.parse_args()
     require(not args.serve or sys.stdin.isatty(),"Interactive terminal required for --serve.")
     preflight(args.pg_bin)
     if args.serve:
         require(input("Disposable lab only. Type LAB to continue: ")=="LAB","Cancelled.")
-    lab=Lab(args.pg_bin)
+    lab=Lab(args.pg_bin,args.mfa)
     code=0
     try:
         lab.start()
         users=lab.smoke()
+        if args.mfa:lab.smoke_mfa()
+        else:lab.expect("GET","/v1/auth/mfa/status",404)
         if args.serve:
             print("Synthetic lab Gateway:",BASE)
             for user in users:

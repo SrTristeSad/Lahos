@@ -6,7 +6,7 @@ import 'features/home.dart';
 import 'features/mfa.dart';
 
 void main(){
-  try{runApp(LahosApp(session:Session(Gateway.fromEnvironment(),enableRealtime:true,enableMediaDev:const bool.fromEnvironment('LAHOS_MEDIA_DEV'))));}
+  try{runApp(LahosApp(session:Session(Gateway.fromEnvironment(),enableRealtime:true,enableMediaDev:const bool.fromEnvironment('LAHOS_MEDIA_DEV'),enableMfaTest:const bool.fromEnvironment('LAHOS_MFA_LAB'))));}
   on ArgumentError{runApp(const MaterialApp(home:Scaffold(body:Center(child:Text('Configuração inválida do servidor.')))));}
 }
 class LahosApp extends StatefulWidget{

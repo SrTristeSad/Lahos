@@ -27,3 +27,18 @@ ssh -N -L 4100:127.0.0.1:44100 usuario@IP_DO_SERVIDOR
 Use o APK Lahos Dev já compilado e o script de instalação do [guia Android](android-local.md). Confirme que o túnel aponta para 44100, não para o Gateway oficial. Abra o app, escolha Testar conexão e entre com um dos logins sintéticos exibidos no terminal do laboratório. Teste os dados preparados. O laboratório permanece isolado em loopback; não encaminhe PostgreSQL, serviços internos ou chaves. Ao terminar, encerre o túnel, remova adb reverse e use Ctrl+C no laboratório.
 
 O script tenta finalizar os processos e parar PostgreSQL antes de remover o diretório temporário. Se não conseguir confirmar a parada, preserva o diretório privado e informa o caminho. Interrupção forçada, queda de energia ou kill -9 podem deixar processos/arquivos; não remova diretórios de dados com servidor ativo. Não é um instalador de produção. Não garante isolamento contra outros processos privilegiados do mesmo host. Use em máquina de desenvolvimento confiável. Os testes de integração ainda não substituem teste físico, provedor real de maioridade ou homologação de produção.
+
+## Laboratório 2FA (opcional)
+
+Execute `python3 scripts/lahos_lab.py --mfa` para validar o fluxo ponta a ponta por Gateway, Identity e PostgreSQL descartável. Com `--mfa --serve`, as duas contas sintéticas normais ficam disponíveis para configurar o autenticador manualmente. O Gateway exige NODE_ENV=test, bind 127.0.0.1:44100 e Identity 127.0.0.1:44101 para encaminhar exatamente as rotas MFA. O Identity recebe chaves aleatórias exclusivas do laboratório. Nenhuma mudança no ambiente oficial, sem envio de e-mails e sem portas públicas. Sem --mfa, o Gateway retorna 404 para essas rotas.
+
+Para teste manual, compile uma variante **exclusivamente local** do app (não use conta real):
+
+```sh
+cd apps/lahos_app
+python3 tool/bootstrap_android.py
+flutter pub get
+flutter build apk --debug --dart-define=LAHOS_API_URL=http://127.0.0.1:4100 --dart-define=LAHOS_ALLOW_LOCAL_HTTP=true --dart-define=LAHOS_MFA_LAB=true --dart-define=LAHOS_MEDIA_DEV=false
+```
+
+O APK comum da CI continua sem a flag MFA. Use o túnel SSH para 44100 e adb reverse conforme o guia Android. Abra Segurança da conta > Autenticação em dois fatores e use um autenticador com a chave manual exibida. Não registre essa chave em conta real. Ao encerrar o laboratório, remova a entrada fictícia do autenticador. Não há integração QR ou bloqueio nativo de captura de tela ainda. A CI verifica APIs e widgets; não substitui teste físico. 

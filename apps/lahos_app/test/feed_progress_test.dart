@@ -13,6 +13,8 @@ class FeedGateway extends NavigationGateway{
   bool emptyFirst=false,many=false,forbidden=false;
   int feedCalls=0;
   bool liked=false;
+  bool removedBlock=false;
+  static final blockId=postId(900);
   String? edited;
   @override Future<dynamic> call(String method,String path,{String? token,String? profile,Json? body,Map<String,String>? query,typed.Uint8List? binary,String? mediaKind})async{
     if(path=='/v1/social/feed'){
@@ -26,6 +28,8 @@ class FeedGateway extends NavigationGateway{
       if(continuationStatus!=200)throw ApiError(continuationStatus);
       return {'items':emptyFirst?[post(2)]:[post(1),post(2)],'nextCursor':null};
     }
+    if(path=='/v1/social/blocks')return {'items':removedBlock?[]:[{'blockId':blockId,'targetProfileId':postId(901),'createdAt':'2026-01-01T00:00:00Z'}],'nextCursor':null};
+    if(path=='/v1/social/blocks/$blockId'&&method=='DELETE'){removedBlock=true;return null;}
     if(path=='/v1/social/profile-cards')return {'items':[{'profileId':publicId,'displayName':'Public fixture','bio':null}]};
     if(path.startsWith('/v1/social/posts/')&&path.endsWith('/comments'))return {'items':[],'nextCursor':null};
     if(path.endsWith('/like')){liked=method=='PUT';return null;}
@@ -107,6 +111,20 @@ void main(){
       expect(api.edited,'Texto editado');
       expect(find.text('Texto editado'),findsOneWidget);
       expect(api.feedCalls,1);
+    }finally{await tester.pumpWidget(const SizedBox.shrink());s.dispose();}
+  });
+  testWidgets('outgoing blocks can be removed without typing a profile ID',(tester)async{
+    final api=FeedGateway();
+    final s=await mount(tester,api);
+    try{
+      await tapLabel(tester,'Gerenciar bloqueios');
+      expect(find.text('Contas bloqueadas'),findsOneWidget);
+      await tapLabel(tester,'Desbloquear');
+      expect(api.removedBlock,isFalse);
+      await tester.tap(find.text('Confirmar'));await tester.pumpAndSettle();
+      expect(api.removedBlock,isTrue);
+      expect(find.text('Nenhuma conta bloqueada.'),findsOneWidget);
+      expect(api.feedCalls,2);
     }finally{await tester.pumpWidget(const SizedBox.shrink());s.dispose();}
   });
   testWidgets('return from post detail preserves scroll and does not refetch feed',(tester)async{

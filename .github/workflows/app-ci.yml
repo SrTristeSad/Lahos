@@ -1,6 +1,11 @@
 name: Lahos App CI
 on:
   workflow_dispatch:
+    inputs:
+      mfa_lab_apk:
+        description: 'Build additional debug APK for disposable MFA lab only'
+        type: boolean
+        default: false
   push:
     paths:
       - 'apps/lahos_app/**'
@@ -62,5 +67,36 @@ jobs:
         with:
           name: lahos-android-local-debug
           path: apps/lahos_app/build/local-artifact/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Build optional MFA laboratory APK
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mfa_lab_apk == true
+        run: |
+          flutter build apk --debug --dart-define=LAHOS_API_URL=http://127.0.0.1:4100 --dart-define=LAHOS_ALLOW_LOCAL_HTTP=true --dart-define=LAHOS_MEDIA_DEV=false --dart-define=LAHOS_MFA_LAB=true
+      - name: Verify optional MFA laboratory APK
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mfa_lab_apk == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          test -s "$apk"
+          unzip -tq "$apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          "$tools/apksigner" verify --verbose "$apk"
+          mkdir -p build/mfa-lab-artifact
+          "$tools/aapt" dump badging "$apk" > build/mfa-lab-artifact/android-package.txt
+          grep -q "package: name='com.lahos.lahos_app'" build/mfa-lab-artifact/android-package.txt
+          grep -q "application-debuggable" build/mfa-lab-artifact/android-package.txt
+          cp "$apk" build/mfa-lab-artifact/lahos-mfa-lab-debug.apk
+          cp pubspec.lock build/mfa-lab-artifact/pubspec.lock
+          printf 'Commit: %s\nGateway: http://127.0.0.1:4100\nMedia upload: disabled\nMFA: disposable lab only\nBuild: debug, local synthetic testing only\n' "$GITHUB_SHA" > build/mfa-lab-artifact/BUILD.txt
+          (cd build/mfa-lab-artifact && sha256sum lahos-mfa-lab-debug.apk > SHA256SUMS)
+      - name: Upload optional MFA laboratory artifact
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mfa_lab_apk == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: lahos-android-mfa-lab-debug
+          path: apps/lahos_app/build/mfa-lab-artifact/
           if-no-files-found: error
           retention-days: 14

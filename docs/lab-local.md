@@ -42,3 +42,5 @@ flutter build apk --debug --dart-define=LAHOS_API_URL=http://127.0.0.1:4100 --da
 ```
 
 O APK comum da CI continua sem a flag MFA. Use o túnel SSH para 44100 e adb reverse conforme o guia Android. Abra Segurança da conta > Autenticação em dois fatores e use um autenticador com a chave manual exibida. Não registre essa chave em conta real. Ao encerrar o laboratório, remova a entrada fictícia do autenticador. Não há integração QR ou bloqueio nativo de captura de tela ainda. A CI verifica APIs e widgets; não substitui teste físico. 
+
+Alternativamente, no GitHub Actions > Lahos App CI > Run workflow, selecione main e marque mfa_lab_apk. O artefato separado `lahos-android-mfa-lab-debug` será produzido apenas após análise, testes e verificação de assinatura. Use o APK `lahos-mfa-lab-debug.apk`, confira SHA256SUMS e instale manualmente com adb install -r; o instalador Windows existente foi feito para o APK comum, não para esta variante. Ambos usam o mesmo identificador de pacote; não são instalações paralelas e diferenças de assinatura podem impedir atualização. Nunca desinstale uma versão com dados reais para testar. A variante não é um APK de produção.

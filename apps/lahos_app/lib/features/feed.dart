@@ -94,7 +94,7 @@ class _FeedScreenState extends State<FeedScreen>{
         await load();
       }else{
         setState((){
-          posts=[created,...posts.where((row)=>row['id']!=created['id'])];
+          posts=[{...created,'likes':0,'liked':false,'comments':0},...posts.where((row)=>row['id']!=created['id'])];
           if(posts.length>400){posts=posts.take(400).toList();limitReached=true;}
           emptyPage=false;
         });
@@ -111,6 +111,47 @@ class _FeedScreenState extends State<FeedScreen>{
     try{await api.block(id,false);if(!mounted)return;blockedId.clear();setState(()=>notice='Bloqueio removido.');await load();}
     catch(e){if(mounted)setState(()=>error=errorText(e));}
     finally{if(mounted)setState(()=>writing=false);}
+  }
+  void updatePost(Json value){
+    final id=field(value,'id');
+    if(!mounted||!canRead||!FeedApi.validId(id))return;
+    setState(()=>posts=posts.map((row)=>row['id']==id?{...row,...value}:row).toList());
+  }
+  bool validEngagement(Json row)=>row['likes'] is int&&(row['likes'] as int)>=0&&row['liked'] is bool&&row['comments'] is int&&(row['comments'] as int)>=0;
+  bool ownsPost(Json row)=>api.publicProfile&&field(row,'profileId')==widget.session.selectedProfile;
+  Future<void> changeCard(Json row,Future<Json> Function() operation)async{
+    if(writing||loading||!canRead)return;
+    final id=field(row,'id'),owner=widget.session.selectedProfile;
+    setState((){writing=true;error=null;notice=null;});
+    try{
+      final value=await operation();
+      if(!mounted||!canRead||owner!=widget.session.selectedProfile)return;
+      if(field(value,'id')!=id||field(value,'profileId')!=field(row,'profileId')||!validEngagement(value)){throw const ApiError(0);}
+      updatePost(value);
+    }catch(e){
+      if(!mounted)return;
+      setState((){
+        if(!canRead||owner!=widget.session.selectedProfile||(e is ApiError&&(e.status==401||e.status==403))){reset();}
+        else if(e is ApiError&&e.status==404){posts=posts.where((p)=>p['id']!=id).toList();}
+        else{
+          // A request may have committed before the response was lost.
+          // Hide counters and require fresh data instead of guessing.
+          posts=posts.map((p)=>p['id']==id?{...p,'likes':null,'liked':null,'comments':null}:p).toList();
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('${errorText(e)} Consulte o estado atual antes de repetir.')));
+    }finally{if(mounted)setState(()=>writing=false);}
+  }
+  Future<void> toggleLike(Json row)=>changeCard(row,()async{
+    final id=field(row,'id');
+    await api.like(id,row['liked']!=true);
+    return api.detail(id);
+  });
+  Future<void> editCard(Json row)async{
+    if(!ownsPost(row)||loading||writing)return;
+    final text=await showDialog<String>(context:context,builder:(_)=>_EditPostDialog(initial:field(row,'text')));
+    if(text==null||!mounted||!ownsPost(row))return;
+    await changeCard(row,()=>api.edit(field(row,'id'),text));
   }
   void openPost(String id){
     if(loading||writing||!FeedApi.validId(id))return;
@@ -144,9 +185,13 @@ class _FeedScreenState extends State<FeedScreen>{
       if(notice!=null)Text(notice!),
   ]);
   Widget card(BuildContext context,Json post)=>Card(key:ValueKey(field(post,'id')),child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Row(children:[const CircleAvatar(child:Icon(Icons.person_outline)),const SizedBox(width:10),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(resolvedName(post,profileLabel(widget.session,field(post,'profileId'))),style:const TextStyle(fontWeight:FontWeight.w600)),Text(dateLabel(field(post,'createdAt')),style:Theme.of(context).textTheme.bodySmall)]))]),
+        Row(children:[const CircleAvatar(child:Icon(Icons.person_outline)),const SizedBox(width:10),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(resolvedName(post,profileLabel(widget.session,field(post,'profileId'))),style:const TextStyle(fontWeight:FontWeight.w600)),Text(dateLabel(field(post,'createdAt'))+(post['editedAt'] is String?' · editada':''),style:Theme.of(context).textTheme.bodySmall)])),PopupMenuButton<String>(tooltip:'Opções da publicação',enabled:!loading&&!writing,onSelected:(value){if(value=='edit'){editCard(post);}else{openPost(field(post,'id'));}},itemBuilder:(_)=>[if(ownsPost(post))const PopupMenuItem(value:'edit',child:Text('Editar publicação')),const PopupMenuItem(value:'detail',child:Text('Ver detalhes e opções'))])]),
         const SizedBox(height:12),Text(field(post,'text')),const SizedBox(height:8),
-        TextButton.icon(onPressed:loading||writing?null:()=>openPost(field(post,'id')),icon:const Icon(Icons.chat_bubble_outline),label:const Text('Ver publicação e comentários')),
+        if(validEngagement(post))Wrap(spacing:6,children:[
+          TextButton.icon(onPressed:loading||writing?null:()=>toggleLike(post),icon:Icon(post['liked']==true?Icons.favorite:Icons.favorite_border),label:Text('${post['likes']} · ${post['liked']==true?'Descurtir':'Curtir'}')),
+          TextButton.icon(onPressed:loading||writing?null:()=>openPost(field(post,'id')),icon:const Icon(Icons.chat_bubble_outline),label:Text('${post['comments']} comentários')),
+        ])else TextButton.icon(onPressed:loading||writing?null:()=>changeCard(post,()=>api.detail(field(post,'id'))),icon:const Icon(Icons.refresh),label:const Text('Consultar interações')),
+        TextButton(onPressed:loading||writing?null:()=>openPost(field(post,'id')),child:const Text('Ver publicação e comentários')),
   ])));
   Widget footer(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
     if(loading)const Padding(padding:EdgeInsets.all(12),child:LinearProgressIndicator()),
@@ -168,7 +213,7 @@ class _FeedScreenState extends State<FeedScreen>{
         controller:scroll,physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),itemCount:posts.length+2,
         itemBuilder:(context,index)=>index==0?header(context):index==posts.length+1?footer(context):card(context,posts[index-1]),
       )),
-      if(detailId!=null)PostDetail(key:ValueKey(detailId),session:widget.session,id:detailId!,onClose:closePost,onInvalidate:()=>invalidated=true),
+      if(detailId!=null)PostDetail(key:ValueKey(detailId),session:widget.session,id:detailId!,onClose:closePost,onInvalidate:()=>invalidated=true,onUpdated:updatePost),
     ]);
   }
 }
@@ -176,7 +221,8 @@ class PostDetail extends StatefulWidget{
   final Session session;
   final String id;
   final VoidCallback onClose,onInvalidate;
-  const PostDetail({super.key,required this.session,required this.id,required this.onClose,required this.onInvalidate});
+  final ValueChanged<Json>? onUpdated;
+  const PostDetail({super.key,required this.session,required this.id,required this.onClose,required this.onInvalidate,this.onUpdated});
   @override State<PostDetail> createState()=>_PostDetailState();
 }
 class _PostDetailState extends State<PostDetail>{
@@ -202,6 +248,7 @@ class _PostDetailState extends State<PostDetail>{
         comments=more?[...comments,...rows.where((x)=>!known.contains(x['id']))]:rows;
         cursor=page['nextCursor'] is String?page['nextCursor'] as String:null;
       });
+      widget.onUpdated?.call(current);
     }catch(e){if(mounted){setState((){
       final temporary=e is ApiError&&(e.status==429||e.status>=500);
       if(!more||!temporary){post=null;comments=[];cursor=null;}
@@ -278,6 +325,22 @@ class _PostDetailState extends State<PostDetail>{
       ],
     ]);
   }
+}
+class _EditPostDialog extends StatefulWidget{
+  final String initial;
+  const _EditPostDialog({required this.initial});
+  @override State<_EditPostDialog> createState()=>_EditPostDialogState();
+}
+class _EditPostDialogState extends State<_EditPostDialog>{
+  late String value=widget.initial;
+  @override Widget build(BuildContext context)=>AlertDialog(
+    title:const Text('Editar publicação'),
+    content:SingleChildScrollView(child:TextFormField(initialValue:value,minLines:3,maxLines:8,maxLength:5000,onChanged:(text)=>setState(()=>value=text),decoration:const InputDecoration(labelText:'Texto da publicação'))),
+    actions:[
+      TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancelar')),
+      FilledButton(onPressed:value.trim().isEmpty||value.length>5000||value.trim()==widget.initial?null:()=>Navigator.pop(context,value.trim()),child:const Text('Salvar')),
+    ],
+  );
 }
 class _ReportDialog extends StatefulWidget{
   const _ReportDialog();

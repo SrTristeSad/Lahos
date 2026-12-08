@@ -7,11 +7,13 @@ import 'package:lahos_app/features/feed.dart';
 import 'navigation_test.dart' show NavigationGateway,publicId,phoneSize;
 
 String postId(int n)=>'10000000-0000-4000-8000-${n.toString().padLeft(12,'0')}';
-Json post(int n)=>{'id':postId(n),'profileId':publicId,'text':'Publicação fictícia $n','createdAt':'2026-01-01T00:00:00Z'};
+Json post(int n)=>{'id':postId(n),'profileId':publicId,'text':'Publicação fictícia $n','createdAt':'2026-01-01T00:00:00Z','likes':0,'liked':false,'comments':0,'editedAt':null};
 class FeedGateway extends NavigationGateway{
   int continuationStatus=200;
   bool emptyFirst=false,many=false,forbidden=false;
   int feedCalls=0;
+  bool liked=false;
+  String? edited;
   @override Future<dynamic> call(String method,String path,{String? token,String? profile,Json? body,Map<String,String>? query,typed.Uint8List? binary,String? mediaKind})async{
     if(path=='/v1/social/feed'){
       feedCalls++;
@@ -26,7 +28,9 @@ class FeedGateway extends NavigationGateway{
     }
     if(path=='/v1/social/profile-cards')return {'items':[{'profileId':publicId,'displayName':'Public fixture','bio':null}]};
     if(path.startsWith('/v1/social/posts/')&&path.endsWith('/comments'))return {'items':[],'nextCursor':null};
-    if(path.startsWith('/v1/social/posts/')&&method=='GET')return {...post(int.parse(path.split('-').last)),'likes':0,'liked':false};
+    if(path.endsWith('/like')){liked=method=='PUT';return null;}
+    if(path.startsWith('/v1/social/posts/')&&method=='PUT'){edited=body!['text'] as String;}
+    if(path.startsWith('/v1/social/posts/')&&(method=='GET'||method=='PUT'))return {...post(int.parse(path.split('-').last)),'likes':liked?1:0,'liked':liked,if(edited!=null)...{'text':edited,'editedAt':'2026-01-02T00:00:00Z'}};
     return super.call(method,path,token:token,profile:profile,body:body,query:query,binary:binary,mediaKind:mediaKind);
   }
 }
@@ -79,6 +83,25 @@ void main(){
       await tapLabel(tester,'Carregar mais');
       expect(find.text('Publicação fictícia 1'),findsNothing);
       expect(find.text('Acesso indisponível para esta conta.'),findsOneWidget);
+    }finally{await tester.pumpWidget(const SizedBox.shrink());s.dispose();}
+  });
+  testWidgets('card like and edit use server state without reloading feed',(tester)async{
+    final api=FeedGateway()..many=true;
+    final s=await mount(tester,api);
+    try{
+      final first=find.byKey(ValueKey(postId(1)));
+      final like=find.descendant(of:first,matching:find.text('0 · Curtir'));
+      await tester.ensureVisible(like);await tester.tap(like);await tester.pumpAndSettle();
+      expect(api.liked,isTrue);
+      expect(find.descendant(of:first,matching:find.text('1 · Descurtir')),findsOneWidget);
+      final menu=find.descendant(of:first,matching:find.byTooltip('Opções da publicação'));
+      await tester.ensureVisible(menu);await tester.tap(menu);await tester.pumpAndSettle();
+      await tester.tap(find.text('Editar publicação'));await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'Texto editado');
+      await tester.tap(find.text('Salvar'));await tester.pumpAndSettle();
+      expect(api.edited,'Texto editado');
+      expect(find.text('Texto editado'),findsOneWidget);
+      expect(api.feedCalls,1);
     }finally{await tester.pumpWidget(const SizedBox.shrink());s.dispose();}
   });
   testWidgets('return from post detail preserves scroll and does not refetch feed',(tester)async{

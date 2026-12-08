@@ -1,7 +1,7 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import http from 'node:http';
 import {once} from 'node:events';
 import {Pool} from 'pg';
@@ -344,6 +344,13 @@ test('MFA replacement preserves old protection until confirmation and disable re
  assert.equal(fresh.status,200);
  assert.equal((await call('POST','/auth/mfa/disable',{password,code:replacement.data.recoveryCodes[1]},fresh.data.accessToken)).status,204);
  assert.equal((await call('GET','/profiles',null,fresh.data.accessToken)).status,401);
+ // Six password logins exceed the normal five-attempt window. Verify the
+ // limiter, then simulate expiry solely in the disposable database.
+ assert.equal((await login()).status,429);
+ const pool=new Pool({connectionString:process.env.DATABASE_URL});
+ try{
+  await pool.query("UPDATE login_limits SET window_start=now()-interval '16 minutes' WHERE email_key=$1",[createHash('sha256').update(email).digest('hex')]);
+ }finally{await pool.end();}
  const final=await login();assert.equal(final.status,200);assert.ok(final.data.accessToken);assert.equal(final.data.mfaRequired,undefined);
  assert.equal((await call('GET','/auth/mfa/status',null,final.data.accessToken)).data.enabled,false);
 });

@@ -3,6 +3,7 @@ import '../core/api.dart';
 import '../core/session.dart';
 import 'feed.dart' show field,dateLabel,confirm;
 import 'account_mail.dart';
+import 'mfa.dart';
 
 class AccountSecurity extends StatefulWidget{
   final Session session;
@@ -13,7 +14,7 @@ class AccountSecurity extends StatefulWidget{
 class _AccountSecurityState extends State<AccountSecurity>{
   final current=TextEditingController(),next=TextEditingController(),repeat=TextEditingController();
   List<Json> sessions=[];
-  bool busy=false,changing=false,showEmail=false;
+  bool busy=false,changing=false,showEmail=false,showMfa=false;
   String? error,notice;
   @override void initState(){super.initState();load();}
   @override void dispose(){current.dispose();next.dispose();repeat.dispose();super.dispose();}
@@ -58,6 +59,7 @@ class _AccountSecurityState extends State<AccountSecurity>{
     finally{if(mounted){setState(()=>busy=false);}}
   }
   @override Widget build(BuildContext context){
+    if(showMfa){return MfaSettings(session:widget.session,onClose:()=>setState(()=>showMfa=false));}
     if(showEmail){return AccountMailScreen(purpose:AccountMailPurpose.verification,onClose:()=>setState(()=>showEmail=false));}
     return ListView(padding:const EdgeInsets.all(16),children:[
     Row(children:[
@@ -78,6 +80,8 @@ class _AccountSecurityState extends State<AccountSecurity>{
     )),
     if(!busy&&sessions.isEmpty&&error==null)const Text('Nenhuma sessão retornada.'),
     OutlinedButton(onPressed:busy||!sessions.any((row)=>row['current']==false)?null:()=>revoke(null),child:const Text('Encerrar outras sessões')),
+    const Divider(),
+    OutlinedButton(onPressed:busy?null:(){clearPasswords();setState((){changing=false;showMfa=true;});},child:const Text('Autenticação em dois fatores')),
     const Divider(),
     Text('E-mail',style:Theme.of(context).textTheme.titleLarge),
     OutlinedButton(onPressed:busy?null:(){clearPasswords();setState((){changing=false;showEmail=true;});},child:const Text('Confirmar e-mail')),

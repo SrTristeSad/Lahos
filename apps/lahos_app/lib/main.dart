@@ -3,6 +3,7 @@ import 'core/api.dart';
 import 'core/session.dart';
 import 'features/auth.dart';
 import 'features/home.dart';
+import 'features/mfa.dart';
 
 void main(){
   try{runApp(LahosApp(session:Session(Gateway.fromEnvironment(),enableRealtime:true,enableMediaDev:const bool.fromEnvironment('LAHOS_MEDIA_DEV'))));}
@@ -26,6 +27,8 @@ class _LahosAppState extends State<LahosApp> with WidgetsBindingObserver{
     darkTheme:ThemeData(colorScheme:ColorScheme.fromSeed(seedColor:const Color(0xffb496f0),brightness:Brightness.dark),useMaterial3:true),
     home:ListenableBuilder(listenable:widget.session,builder:(context,_)=>switch(widget.session.phase){
       Phase.signedOut=>AuthScreen(session:widget.session),
+      Phase.mfaChallenge=>MfaLoginScreen(session:widget.session),
+      Phase.mfaRecovery=>MfaRecoveryScreen(session:widget.session),
       Phase.checking=>const Scaffold(body:Center(child:CircularProgressIndicator())),
       Phase.ageRequired||Phase.unavailable=>AgeScreen(session:widget.session),
       Phase.ready=>HomeScreen(session:widget.session),

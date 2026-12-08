@@ -78,3 +78,66 @@ test('MFA enrollment and completion remain private',async t=>{
  }
  assert.equal(forwarded,0);
 });
+
+test('JSON response cap rejects declared and streamed oversized responses without forwarding partial content',async t=>{
+ const upstream=await listen(http.createServer((req,res)=>{
+  res.setHeader('content-type','application/json');
+  const oversized='x'.repeat(1048577);
+  if(req.url.endsWith('/health')){
+   res.setHeader('content-length',Buffer.byteLength(oversized));
+   res.end(oversized);
+  }else{
+   res.write('x'.repeat(524288));
+   res.end('x'.repeat(524289));
+  }
+ }),t);
+ const base=await listen(createGateway({identityUrl:upstream}),t);
+ for(const path of ['/v1/health','/v1/profiles']){
+  const response=await fetch(base+path);
+  assert.equal(response.status,502);
+  assert.deepEqual(await response.json(),{message:'Identity service unavailable'});
+ }
+});
+test('JSON concurrency is bounded and health remains accessible',async t=>{
+ let unblock,entered;
+ const started=new Promise(resolve=>{entered=resolve;});
+ const blocked=new Promise(resolve=>{unblock=resolve;});
+ const upstream=await listen(http.createServer(async(req,res)=>{
+  entered();await blocked;
+  res.setHeader('content-type','application/json');res.end('{}');
+ }),t);
+ const base=await listen(createGateway({identityUrl:upstream,maxJsonInFlight:1,maxJsonPerService:1}),t);
+ const first=fetch(base+'/v1/profiles');
+ await started;
+ try{
+  const response=await fetch(base+'/v1/profiles');
+  assert.equal(response.status,429);
+  assert.equal(response.headers.get('retry-after'),'1');
+  assert.equal((await fetch(base+'/health')).status,200);
+ }finally{unblock();}
+ assert.equal((await first).status,200);
+ assert.equal((await fetch(base+'/v1/profiles')).status,200);
+});
+test('disconnect aborts the upstream response and frees the JSON slot',async t=>{
+ let entered,closed;
+ const started=new Promise(resolve=>{entered=resolve;});
+ const disconnected=new Promise(resolve=>{closed=resolve;});
+ const upstream=await listen(http.createServer((req,res)=>{
+  if(req.url==='/v1/health'){res.end('{}');return;}
+  res.on('close',closed);
+  res.writeHead(200,{'content-type':'application/json'});
+  res.write('{"pending":');entered();
+ }),t);
+ const base=await listen(createGateway({identityUrl:upstream,maxJsonInFlight:1,maxJsonPerService:1}),t);
+ const request=http.get(base+'/v1/profiles');
+ request.on('error',()=>{});
+ await started;request.destroy();
+ await Promise.race([disconnected,new Promise((_,reject)=>{const timer=setTimeout(()=>reject(new Error('Upstream not cancelled')),2000);timer.unref();})]);
+ let status=429;
+ for(let i=0;i<20&&status===429;i++){
+  const response=await fetch(base+'/v1/health');
+  status=response.status;await response.text();
+  if(status===429)await new Promise(resolve=>setTimeout(resolve,25));
+ }
+ assert.equal(status,200);
+});

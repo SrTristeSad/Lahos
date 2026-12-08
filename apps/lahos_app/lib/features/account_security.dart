@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/session.dart';
 import 'feed.dart' show field,dateLabel,confirm;
+import 'account_mail.dart';
 
 class AccountSecurity extends StatefulWidget{
   final Session session;
@@ -12,7 +13,7 @@ class AccountSecurity extends StatefulWidget{
 class _AccountSecurityState extends State<AccountSecurity>{
   final current=TextEditingController(),next=TextEditingController(),repeat=TextEditingController();
   List<Json> sessions=[];
-  bool busy=false,changing=false;
+  bool busy=false,changing=false,showEmail=false;
   String? error,notice;
   @override void initState(){super.initState();load();}
   @override void dispose(){current.dispose();next.dispose();repeat.dispose();super.dispose();}
@@ -56,7 +57,9 @@ class _AccountSecurityState extends State<AccountSecurity>{
     }catch(e){if(mounted){setState(()=>error=errorText(e));}}
     finally{if(mounted){setState(()=>busy=false);}}
   }
-  @override Widget build(BuildContext context)=>ListView(padding:const EdgeInsets.all(16),children:[
+  @override Widget build(BuildContext context){
+    if(showEmail){return AccountMailScreen(purpose:AccountMailPurpose.verification,onClose:()=>setState(()=>showEmail=false));}
+    return ListView(padding:const EdgeInsets.all(16),children:[
     Row(children:[
       IconButton(onPressed:busy?null:widget.onClose,icon:const Icon(Icons.arrow_back),tooltip:'Voltar'),
       Expanded(child:Text('Segurança da conta',style:Theme.of(context).textTheme.titleLarge)),
@@ -76,6 +79,9 @@ class _AccountSecurityState extends State<AccountSecurity>{
     if(!busy&&sessions.isEmpty&&error==null)const Text('Nenhuma sessão retornada.'),
     OutlinedButton(onPressed:busy||!sessions.any((row)=>row['current']==false)?null:()=>revoke(null),child:const Text('Encerrar outras sessões')),
     const Divider(),
+    Text('E-mail',style:Theme.of(context).textTheme.titleLarge),
+    OutlinedButton(onPressed:busy?null:(){clearPasswords();setState((){changing=false;showEmail=true;});},child:const Text('Confirmar e-mail')),
+    const Divider(),
     Text('Senha',style:Theme.of(context).textTheme.titleLarge),
     const Text('Não existe recuperação por e-mail nesta versão. Guarde sua senha em local seguro.'),
     if(!changing)OutlinedButton(onPressed:busy?null:()=>setState(()=>changing=true),child:const Text('Alterar senha')),
@@ -87,4 +93,5 @@ class _AccountSecurityState extends State<AccountSecurity>{
       TextButton(onPressed:busy?null:(){clearPasswords();setState(()=>changing=false);},child:const Text('Cancelar')),
     ],
   ]);
+  }
 }

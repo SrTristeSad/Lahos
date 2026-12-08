@@ -93,3 +93,7 @@ Os testes de widgets exercitam a interface em viewport de 390 × 844, com respos
 ## Segurança da conta
 
 Sessões ativas e troca de senha acessíveis a contas autenticadas, inclusive aguardando verificação. A tela mostra sessão atual, datas de criação/expiração e permite encerrar outras sessões. Não identifica hardware, localização ou IP. Alteração exige senha atual, confirmação da nova senha e aviso de encerramento de todas as sessões. Após resposta confirmada ou falha ambígua, o cliente limpa a sessão local e pede login novamente; não reenvia automaticamente. Senhas não são armazenadas persistentemente pelo aplicativo. Sem recuperação por e-mail, MFA, refresh token ou armazenamento persistente. Backend requer migração 007. As sessões existentes podem não ter data de criação. Validação física e novo APK pendentes.
+
+### Confirmação de e-mail e recuperação (interface preparada)
+
+O login agora inclui Esqueci minha senha e a central Segurança da conta inclui Confirmar e-mail. As duas telas são informativas, sem campos, sem credenciais e sem acesso à rede; o botão Solicitar código permanece desativado. Não simulam sucesso nem coletam dados. O fluxo futuro exigirá provedor homologado, proteção contra enumeração/abuso, rotas autorizadas no Gateway e validação de entrega. A confirmação de e-mail não altera maioridade. Não há recuperação real habilitada. Teste de widget verifica que a tela de recuperação não dispara requisições e volta ao login.

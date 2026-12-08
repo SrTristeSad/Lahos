@@ -85,4 +85,24 @@ void main(){
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+  testWidgets('recovery preview does not collect credentials or call API',(tester)async{
+    final api=HealthGateway(healthy:true);
+    final s=Session(api);
+    await tester.pumpWidget(LahosApp(session:s));
+    await tester.ensureVisible(find.text('Esqueci minha senha'));
+    await tester.tap(find.text('Esqueci minha senha'));
+    await tester.pumpAndSettle();
+    expect(find.text('Recuperar conta'),findsOneWidget);
+    expect(find.text('Ainda indisponível'),findsOneWidget);
+    expect(find.byType(TextField),findsNothing);
+    final send=find.widgetWithText(FilledButton,'Solicitar código');
+    await tester.ensureVisible(send);
+    expect(tester.widget<FilledButton>(send).onPressed,isNull);
+    expect(api.calls,isEmpty);
+    await tester.ensureVisible(find.text('Voltar ao login'));
+    await tester.tap(find.text('Voltar ao login'));
+    await tester.pumpAndSettle();
+    expect(find.text('Entrar'),findsWidgets);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

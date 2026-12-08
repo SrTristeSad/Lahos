@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/session.dart';
 import 'account_security.dart';
+import 'account_mail.dart';
 
 class AuthScreen extends StatefulWidget{
   final Session session;
@@ -11,7 +12,7 @@ class AuthScreen extends StatefulWidget{
 class _AuthScreenState extends State<AuthScreen>{
   final form=GlobalKey<FormState>();
   final email=TextEditingController(),password=TextEditingController(),name=TextEditingController();
-  bool register=false,busy=false;String? error,info;
+  bool register=false,busy=false,showRecovery=false;String? error,info;
   bool checkingConnection=false;
   String? connectionNotice;
   @override void dispose(){email.dispose();password.dispose();name.dispose();super.dispose();}
@@ -37,7 +38,9 @@ class _AuthScreenState extends State<AuthScreen>{
     }catch(e){if(mounted)setState(()=>error=errorText(e));}
     finally{if(mounted){password.clear();setState(()=>busy=false);}}
   }
-  @override Widget build(BuildContext context)=>Scaffold(body:SafeArea(child:Center(child:SingleChildScrollView(
+  @override Widget build(BuildContext context){
+    if(showRecovery){return Scaffold(body:SafeArea(child:AccountMailScreen(purpose:AccountMailPurpose.recovery,onClose:()=>setState(()=>showRecovery=false))));}
+    return Scaffold(body:SafeArea(child:Center(child:SingleChildScrollView(
     padding:const EdgeInsets.all(24),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:420),
     child:Form(key:form,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Text('lahos',style:Theme.of(context).textTheme.displayMedium?.copyWith(fontWeight:FontWeight.w800,letterSpacing:-2)),
@@ -50,10 +53,12 @@ class _AuthScreenState extends State<AuthScreen>{
       TextFormField(controller:password,enabled:!busy,obscureText:true,maxLength:128,decoration:const InputDecoration(labelText:'Senha'),validator:(v)=>(v??'').length<12?'Use pelo menos 12 caracteres.':null),
       const SizedBox(height:12),FilledButton(onPressed:busy?null:submit,child:Text(busy?'Processando…':register?'Criar conta':'Entrar')),
       TextButton(onPressed:busy?null:()=>setState((){register=!register;error=null;info=null;password.clear();}),child:Text(register?'Já tenho conta':'Criar uma conta')),
+      if(!register)TextButton(onPressed:busy||checkingConnection?null:(){password.clear();setState(()=>showRecovery=true);},child:const Text('Esqueci minha senha')),
       OutlinedButton(onPressed:busy||checkingConnection?null:checkConnection,child:Text(checkingConnection?'Verificando…':'Testar conexão')),
       if(connectionNotice!=null)Semantics(liveRegion:true,child:Text(connectionNotice!)),
       const Text('Rede social exclusiva para maiores de 18 anos. O cadastro não comprova a maioridade.'),
     ])))))));
+  }
 }
 class AgeScreen extends StatefulWidget{
   final Session session;

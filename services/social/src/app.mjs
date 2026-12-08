@@ -170,6 +170,20 @@ export function createSocial({pool,identityUrl,trustUrl,identityKey,trustKey,all
   const {rowCount}=await pool.query('UPDATE comments SET deleted_at=now() WHERE id=$1 AND author_subject=$2 AND deleted_at IS NULL',[id(req.params.id),a.subject]);
   if(!rowCount)throw new ApiError(404,'Not found');res.sendStatus(204);
  });
+ app.get('/v1/social/blocks',async(req,res)=>{
+  const a=await actor(req),next=cursor(req);
+  const page=await call(trust,'/internal/v1/blocks/list',trustKey,a.auth,{actorProfileId:a.profileId,...(next?{cursor:next}:{})});
+  if(!page||!Array.isArray(page.items)||page.items.length>20||
+   page.items.some(r=>!uuid.test(r?.blockId??'')||(r.targetProfileId!==null&&!uuid.test(r.targetProfileId??''))||typeof r.createdAt!=='string')||
+   new Set(page.items.map(r=>r.blockId)).size!==page.items.length||
+   (page.nextCursor!==null&&(!uuid.test(page.nextCursor??'')||page.nextCursor===next||page.nextCursor!==page.items.at(-1)?.blockId)))throw new ApiError(503,'Invalid block list');
+  res.json({items:page.items.map(r=>({blockId:r.blockId,targetProfileId:r.targetProfileId,createdAt:r.createdAt})),nextCursor:page.nextCursor});
+ });
+ app.delete('/v1/social/blocks/:id',async(req,res)=>{
+  const a=await actor(req);
+  await call(trust,'/internal/v1/blocks/remove-by-id',trustKey,a.auth,{actorProfileId:a.profileId,blockId:id(req.params.id)});
+  res.sendStatus(204);
+ });
  for(const action of ['add','remove']){
   app.post('/v1/social/blocks/'+action,async(req,res)=>{
    const a=await actor(req);

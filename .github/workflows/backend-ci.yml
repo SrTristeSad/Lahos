@@ -49,7 +49,8 @@ jobs:
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/006_profile_privacy.sql
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/007_session_management.sql
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/008_account_challenges.sql
-      - run: node --test test/integration.mjs
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/009_mfa_foundation.sql
+      - run: node --test test/integration.mjs test/mfa.test.mjs
       - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lahos_trust_test'
       - run: npm install
         working-directory: services/trust
